@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#1F4E79" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="韩行记账" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./css/style.css" />
+  <title>韩国行程代付记账</title>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar" id="topBar"></header>
+
+    <!-- Main Scrollable View -->
+    <main class="main-content" id="mainContent"></main>
+
+    <!-- Bottom Fixed Action Bar (visible in trip view) -->
+    <nav class="bottom-bar hidden" id="bottomBar">
+      <button class="action-btn primary" data-action="open-expense">
+        <span class="action-icon">＋</span>
+        <span>记代付</span>
+      </button>
+      <button class="action-btn" data-action="quick-placeholder">
+        <span class="action-icon">📷</span>
+        <span>先传图</span>
+      </button>
+      <button class="action-btn" data-action="open-day">
+        <span class="action-icon">🚗</span>
+        <span>用车/停车</span>
+      </button>
+      <button class="action-btn accent" data-action="open-export">
+        <span class="action-icon">📤</span>
+        <span>导出账单</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Hidden file inputs -->
+  <input type="file" id="placeholderFileInput" accept="image/*" multiple class="hidden" />
+  <input type="file" id="backupImportInput" accept=".json,application/json" class="hidden" />
+
+  <!-- Modal Container -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div id="modalSheet" class="modal-sheet" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,668 @@
+import { calcTripTotals, formatKrw, formatMan } from './calc.js';
+import { buildBillExport } from './exporter.js';
+
+export const CANVAS_WIDTH = 1080;
+export const MAX_CANVAS_HEIGHT = 11000;
+export const RECEIPTS_PER_PAGE = 8; // 2 cols x 4 rows
+export const MAX_INLINE_RECEIPTS = 16; // max receipts merged into page 1
+
+const RECEIPT_CAP_H = 44;
+const RECEIPT_IMG_BOX_H = 480;
+const RECEIPT_CELL_H = RECEIPT_CAP_H + RECEIPT_IMG_BOX_H + 16; // 540
+const RECEIPT_ROW_STEP = RECEIPT_CELL_H + 20; // 560
+const COMBINED_SECTION_OVERHEAD = 68;
+const FOOTER_PADDING = 72;
+
+const COLORS = {
+  navy: '#26231F',
+  navyDark: '#1C1916',
+  gold: '#9A7B4F',
+  accentBg: '#F5EFE2',
+  zebra: '#FAF8F4',
+  border: '#E6E0D4',
+  text: '#26231F',
+  muted: '#787166',
+  warnBg: '#FCF3E1',
+  warnText: '#8A5A12',
+  green: '#2E6F40',
+  red: '#A63A3A',
+};
+
+const FONT_FAMILY =
+  '"PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif';
+
+function measureSummaryContentHeight(billJson, totals) {
+  const rows = billJson?.rows || [];
+  const expenses = billJson?.expenses || [];
+  let y = 172 + 136; // banner + KPI cards
+  y += 18 + 44 + rows.length * 64 + 72; // section 1 header + table + total bar
+  if (expenses.length > 0) {
+    y += 18 + 42 + expenses.length * 52 + 28;
+  }
+  if (totals?.prepaid !== null && totals?.prepaid !== undefined) {
+    y += 116;
+  }
+  if ((totals?.pendingCount || 0) > 0) {
+    y += 80;
+  }
+  if (billJson?.footnote) {
+    y += 44;
+  }
+  return y;
+}
+
+export function planBillPages(
+  exportResult,
+  totals,
+  { includeReceipts = true, mergeReceipts = false } = {}
+) {
+  const billJson = exportResult?.billJson || { rows: [], expenses: [], receipts: [] };
+  const summaryEndY = measureSummaryContentHeight(billJson, totals);
+  const summaryEstHeight = Math.min(MAX_CANVAS_HEIGHT, summaryEndY + FOOTER_PADDING);
+
+  const allReceipts = billJson.receipts || [];
+  const receiptFileMap = new Map((exportResult?.receiptFiles || []).map((rf) => [rf.id, rf.receipt]));
+  const mappedReceipts = allReceipts.map((r) => ({
+    ...r,
+    receiptObj: receiptFileMap.get(r.id) || null,
+  }));
+
+  const pages = [];
+  let startReceiptIdx = 0;
+
+  if (includeReceipts && mergeReceipts && mappedReceipts.length > 0) {
+    const availForReceipts = MAX_CANVAS_HEIGHT - summaryEndY - COMBINED_SECTION_OVERHEAD - FOOTER_PADDING;
+    const maxFitRows = Math.max(0, Math.floor(availForReceipts / RECEIPT_ROW_STEP));
+    const inlineCount = Math.min(mappedReceipts.length, MAX_INLINE_RECEIPTS, maxFitRows * 2);
+
+    if (inlineCount > 0) {
+      const inlineSlice = mappedReceipts.slice(0, inlineCount);
+      const gridRows = Math.ceil(inlineSlice.length / 2);
+      pages.push({
+        type: 'combined',
+        pageIndex: 1,
+        totalPages: 1,
+        receipts: inlineSlice,
+        totalReceiptCount: mappedReceipts.length,
+        estimatedHeight: Math.min(
+          MAX_CANVAS_HEIGHT,
+          summaryEndY + COMBINED_SECTION_OVERHEAD + gridRows * RECEIPT_ROW_STEP + FOOTER_PADDING
+        ),
+      });
+      startReceiptIdx = inlineCount;
+    }
+  }
+
+  if (pages.length === 0) {
+    pages.push({
+      type: 'summary',
+      pageIndex: 1,
+      totalPages: 1,
+      estimatedHeight: summaryEstHeight,
+    });
+  }
+
+  if (includeReceipts && startReceiptIdx < mappedReceipts.length) {
+    for (let i = startReceiptIdx; i < mappedReceipts.length; i += RECEIPTS_PER_PAGE) {
+      const slice = mappedReceipts.slice(i, i + RECEIPTS_PER_PAGE);
+      const gridRows = Math.ceil(slice.length / 2);
+      const estHeight = 140 + gridRows * RECEIPT_ROW_STEP + 70;
+      pages.push({
+        type: 'receipts',
+        pageIndex: pages.length + 1,
+        totalPages: 1,
+        receipts: slice,
+        estimatedHeight: Math.min(MAX_CANVAS_HEIGHT, estHeight),
+      });
+    }
+  }
+
+  for (let i = 0; i < pages.length; i++) {
+    pages[i].pageIndex = i + 1;
+    pages[i].totalPages = pages.length;
+  }
+  return pages;
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r, fill, stroke) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+}
+
+function drawTruncatedText(ctx, text, x, y, maxWidth, align = 'left') {
+  const str = String(text ?? '');
+  ctx.textAlign = align;
+  if (ctx.measureText(str).width <= maxWidth) {
+    ctx.fillText(str, x, y);
+    return;
+  }
+  let out = str;
+  while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) {
+    out = out.slice(0, -1);
+  }
+  ctx.fillText(`${out}…`, x, y);
+}
+
+function loadBlobAsImage(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(url);
+      reject(err);
+    };
+    img.src = url;
+  });
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('PNG 导出失败'));
+    }, 'image/png');
+  });
+}
+
+function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } = {}) {
+  const rows = billJson.rows || [];
+  const expenses = billJson.expenses || [];
+
+  // Header Banner (Editorial Warm Ivory + Charcoal Rule)
+  ctx.fillStyle = '#FAF8F4';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, 148);
+  ctx.fillStyle = COLORS.gold;
+  ctx.font = `600 15px ${FONT_FAMILY}`;
+  drawTruncatedText(ctx, 'SEOUL PRIVATE CONCIERGE · STATEMENT', pad, 40, innerW);
+  ctx.fillStyle = COLORS.navy;
+  ctx.font = `700 40px ${FONT_FAMILY}`;
+  drawTruncatedText(ctx, headerTitle || `${billJson.title} 费用对账单`, pad, 88, innerW);
+  ctx.fillStyle = COLORS.muted;
+  ctx.font = `400 19px ${FONT_FAMILY}`;
+  drawTruncatedText(ctx, billJson.subtitle || '金额单位：万韩元', pad, 126, innerW);
+  ctx.fillStyle = COLORS.navy;
+  ctx.fillRect(pad, 145, innerW, 3);
+
+  let y = 172;
+
+  // 4 KPI Cards
+  const cardGap = 16;
+  const cardW = (innerW - cardGap * 3) / 4;
+  const kpis = [
+    { label: '用车合计（万）', value: formatMan(totals.carTotal), color: COLORS.navy },
+    { label: '代付合计（万）', value: formatMan(totals.reimburseTotal), color: COLORS.navy },
+    { label: '应收总计（万）', value: formatMan(totals.grandTotal), color: COLORS.navyDark, highlight: true },
+    totals.prepaid !== null
+      ? {
+          label: totals.change >= 0 ? '预付后应找零（万）' : '尚需补付（万）',
+          value: formatMan(Math.abs(totals.change)),
+          color: totals.change >= 0 ? COLORS.green : COLORS.red,
+        }
+      : { label: '折合韩元总额', value: formatKrw(totals.krwTotal), color: COLORS.navyDark },
+  ];
+
+  kpis.forEach((k, idx) => {
+    const cx = pad + idx * (cardW + cardGap);
+    drawRoundedRect(ctx, cx, y, cardW, 108, 14, k.highlight ? COLORS.accentBg : '#F8FAFC', COLORS.border);
+    ctx.fillStyle = COLORS.muted;
+    ctx.font = `500 18px ${FONT_FAMILY}`;
+    drawTruncatedText(ctx, k.label, cx + 16, y + 36, cardW - 32);
+    ctx.fillStyle = k.color;
+    ctx.font = `700 30px ${FONT_FAMILY}`;
+    drawTruncatedText(ctx, k.value, cx + 16, y + 84, cardW - 32);
+  });
+  y += 136;
+
+  // Section 1: Daily Table
+  ctx.fillStyle = COLORS.navy;
+  ctx.font = `700 24px ${FONT_FAMILY}`;
+  ctx.textAlign = 'left';
+  ctx.fillText('一、每日用车与代付汇总（万韩元）', pad, y);
+  y += 18;
+
+  const cols = [
+    { label: '日期/司机', w: 145, align: 'left' },
+    { label: '时间', w: 150, align: 'left' },
+    { label: '接送', w: 72, align: 'right' },
+    { label: '包车', w: 72, align: 'right' },
+    { label: '超时', w: 72, align: 'right' },
+    { label: '停车', w: 78, align: 'right' },
+    { label: '代付', w: 96, align: 'right' },
+    { label: '当日合计', w: 112, align: 'right' },
+    { label: '摘要', w: innerW - (145 + 150 + 72 + 72 + 72 + 78 + 96 + 112), align: 'left' },
+  ];
+
+  ctx.fillStyle = COLORS.navy;
+  ctx.fillRect(pad, y, innerW, 44);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `600 18px ${FONT_FAMILY}`;
+  let cx = pad;
+  for (const col of cols) {
+    const tx = col.align === 'right' ? cx + col.w - 8 : cx + 8;
+    drawTruncatedText(ctx, col.label, tx, y + 29, col.w - 16, col.align);
+    cx += col.w;
+  }
+  y += 44;
+
+  rows.forEach((r, idx) => {
+    const rowH = 64;
+    ctx.fillStyle = idx % 2 === 1 ? COLORS.zebra : '#FFFFFF';
+    ctx.fillRect(pad, y, innerW, rowH);
+    ctx.strokeStyle = COLORS.border;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad, y + rowH);
+    ctx.lineTo(pad + innerW, y + rowH);
+    ctx.stroke();
+
+    const rowTotal =
+      (Number(r.airport) || 0) +
+      (Number(r.charter) || 0) +
+      (Number(r.overtime) || 0) +
+      (Number(r.parking) || 0) +
+      (Number(r.reimburse) || 0);
+
+    const dateShort = String(r.date || '').slice(5);
+    const cells = [
+      r.driver ? `${dateShort} ${r.driver}` : dateShort,
+      r.time || '-',
+      r.airport ? formatMan(r.airport) : '-',
+      r.charter ? formatMan(r.charter) : '-',
+      r.overtime ? formatMan(r.overtime) : '-',
+      r.parking ? formatMan(r.parking) : '-',
+      r.reimburse ? formatMan(r.reimburse) : '-',
+      formatMan(rowTotal),
+      r.summary || '-',
+    ];
+
+    cx = pad;
+    cells.forEach((val, ci) => {
+      const col = cols[ci];
+      ctx.fillStyle = ci === 7 ? COLORS.navyDark : COLORS.text;
+      ctx.font = `${ci === 7 ? '700' : '400'} 18px ${FONT_FAMILY}`;
+      const tx = col.align === 'right' ? cx + col.w - 8 : cx + 8;
+      drawTruncatedText(ctx, val, tx, y + 39, col.w - 16, col.align);
+      cx += col.w;
+    });
+    y += rowH;
+  });
+
+  // Total bar
+  ctx.fillStyle = COLORS.accentBg;
+  ctx.fillRect(pad, y, innerW, 48);
+  ctx.fillStyle = COLORS.navyDark;
+  ctx.font = `700 20px ${FONT_FAMILY}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(`合计（折合 ${formatKrw(totals.krwTotal)}）`, pad + 12, y + 31);
+  ctx.textAlign = 'right';
+  ctx.fillText(`${formatMan(totals.grandTotal)} 万韩元`, pad + innerW - 12, y + 31);
+  y += 72;
+
+  // Section 2: Expense Details
+  if (expenses.length > 0) {
+    ctx.fillStyle = COLORS.navy;
+    ctx.font = `700 24px ${FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(`二、代付消费逐笔明细（共 ${expenses.length} 笔）`, pad, y);
+    y += 18;
+
+    const eCols = [
+      { label: '日期', w: 110, align: 'left' },
+      { label: '分类', w: 130, align: 'left' },
+      { label: '消费项目 / 备注', w: innerW - 460, align: 'left' },
+      { label: '凭证', w: 90, align: 'center' },
+      { label: '金额(万)', w: 130, align: 'right' },
+    ];
+
+    ctx.fillStyle = COLORS.navy;
+    ctx.fillRect(pad, y, innerW, 42);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `600 18px ${FONT_FAMILY}`;
+    cx = pad;
+    for (const col of eCols) {
+      const tx = col.align === 'right' ? cx + col.w - 10 : col.align === 'center' ? cx + col.w / 2 : cx + 10;
+      drawTruncatedText(ctx, col.label, tx, y + 28, col.w - 16, col.align);
+      cx += col.w;
+    }
+    y += 42;
+
+    expenses.forEach((e, idx) => {
+      const rowH = 52;
+      ctx.fillStyle = idx % 2 === 1 ? COLORS.zebra : '#FFFFFF';
+      ctx.fillRect(pad, y, innerW, rowH);
+      ctx.strokeStyle = COLORS.border;
+      ctx.beginPath();
+      ctx.moveTo(pad, y + rowH);
+      ctx.lineTo(pad + innerW, y + rowH);
+      ctx.stroke();
+
+      const desc = e.note ? `${e.item}（${e.note}）` : e.item;
+      const vals = [String(e.date || '').slice(5), e.category, desc, e.receiptId || '-', formatMan(e.amount)];
+      cx = pad;
+      vals.forEach((v, ci) => {
+        const col = eCols[ci];
+        ctx.fillStyle = ci === 3 && e.receiptId ? COLORS.navy : COLORS.text;
+        ctx.font = `${ci === 4 ? '600' : '400'} 18px ${FONT_FAMILY}`;
+        const tx = col.align === 'right' ? cx + col.w - 10 : col.align === 'center' ? cx + col.w / 2 : cx + 10;
+        drawTruncatedText(ctx, v, tx, y + 33, col.w - 16, col.align);
+        cx += col.w;
+      });
+      y += rowH;
+    });
+    y += 28;
+  }
+
+  // Settlement Box
+  if (totals.prepaid !== null) {
+    drawRoundedRect(ctx, pad, y, innerW, 96, 12, '#F0F7FF', COLORS.navy);
+    ctx.fillStyle = COLORS.navyDark;
+    ctx.font = `600 22px ${FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    const settleText =
+      totals.change >= 0
+        ? `已预付 ${formatMan(totals.prepaid)} 万  −  应收 ${formatMan(totals.grandTotal)} 万  =  应找零 ${formatMan(totals.change)} 万（${formatKrw(totals.change * 10000)}）`
+        : `已预付 ${formatMan(totals.prepaid)} 万  −  应收 ${formatMan(totals.grandTotal)} 万  =  尚需补付 ${formatMan(Math.abs(totals.change))} 万（${formatKrw(Math.abs(totals.change) * 10000)}）`;
+    drawTruncatedText(ctx, settleText, pad + 24, y + 57, innerW - 48);
+    y += 116;
+  }
+
+  // Pending warning banner
+  if (totals.pendingCount > 0) {
+    drawRoundedRect(ctx, pad, y, innerW, 64, 10, COLORS.warnBg, '#F59E0B');
+    ctx.fillStyle = COLORS.warnText;
+    ctx.font = `600 20px ${FONT_FAMILY}`;
+    drawTruncatedText(
+      ctx,
+      `提示：仍有 ${totals.pendingCount} 笔“待补填金额”的凭证草稿未计入本账单，请核对补齐。`,
+      pad + 20,
+      y + 40,
+      innerW - 40
+    );
+    y += 80;
+  }
+
+  if (billJson.footnote) {
+    ctx.fillStyle = COLORS.muted;
+    ctx.font = `400 18px ${FONT_FAMILY}`;
+    drawTruncatedText(ctx, `备注：${billJson.footnote}`, pad, y + 24, innerW);
+    y += 44;
+  }
+
+  return y;
+}
+
+async function drawReceiptGrid(ctx, receipts, startY, pad, innerW) {
+  const cellGap = 24;
+  const cellW = (innerW - cellGap) / 2;
+  let y = startY;
+
+  for (let i = 0; i < receipts.length; i += 2) {
+    for (let slot = 0; slot < 2 && i + slot < receipts.length; slot++) {
+      const rc = receipts[i + slot];
+      const cx = pad + slot * (cellW + cellGap);
+      drawRoundedRect(ctx, cx, y, cellW, RECEIPT_CELL_H, 12, '#F8FAFC', COLORS.border);
+
+      ctx.fillStyle = COLORS.accentBg;
+      ctx.fillRect(cx + 1, y + 1, cellW - 2, RECEIPT_CAP_H);
+      ctx.fillStyle = COLORS.navyDark;
+      ctx.font = `600 18px ${FONT_FAMILY}`;
+      const amtStr = rc.amount ? `${formatMan(rc.amount)}万` : '';
+      const cap = `${rc.id} | ${String(rc.date || '').slice(5)} | ${rc.title || '凭证'} ${amtStr}`.trim();
+      drawTruncatedText(ctx, cap, cx + 12, y + 29, cellW - 24);
+
+      const blob = rc.receiptObj?.blob;
+      if (blob) {
+        try {
+          const img = await loadBlobAsImage(blob);
+          const padImg = 12;
+          const availW = cellW - padImg * 2;
+          const availH = RECEIPT_IMG_BOX_H - padImg * 2;
+          const scale = Math.min(availW / img.width, availH / img.height, 1);
+          const dw = img.width * scale;
+          const dh = img.height * scale;
+          const dx = cx + (cellW - dw) / 2;
+          const dy = y + RECEIPT_CAP_H + (RECEIPT_IMG_BOX_H - dh) / 2;
+          ctx.drawImage(img, dx, dy, dw, dh);
+        } catch {
+          ctx.fillStyle = COLORS.muted;
+          ctx.font = `400 18px ${FONT_FAMILY}`;
+          ctx.textAlign = 'center';
+          ctx.fillText('图片加载失败', cx + cellW / 2, y + RECEIPT_CAP_H + RECEIPT_IMG_BOX_H / 2);
+        }
+      } else {
+        ctx.fillStyle = COLORS.muted;
+        ctx.font = `400 18px ${FONT_FAMILY}`;
+        ctx.textAlign = 'center';
+        ctx.fillText('无图片数据', cx + cellW / 2, y + RECEIPT_CAP_H + RECEIPT_IMG_BOX_H / 2);
+      }
+    }
+    y += RECEIPT_ROW_STEP;
+  }
+
+  return y;
+}
+
+function drawFooter(ctx, totalH, pad, pageInfo) {
+  ctx.fillStyle = COLORS.muted;
+  ctx.font = `400 17px ${FONT_FAMILY}`;
+  ctx.textAlign = 'right';
+  const label = pageInfo.totalPages > 1 ? `第 ${pageInfo.pageIndex} / ${pageInfo.totalPages} 页` : '共 1 页';
+  ctx.fillText(label, CANVAS_WIDTH - pad, totalH - 26);
+}
+
+function renderSummaryCanvas(billJson, totals, pageInfo, opts = {}) {
+  const pad = 44;
+  const innerW = CANVAS_WIDTH - pad * 2;
+  const totalH = Math.min(MAX_CANVAS_HEIGHT, measureSummaryContentHeight(billJson, totals) + FOOTER_PADDING);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = CANVAS_WIDTH;
+  canvas.height = totalH;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, totalH);
+
+  drawSummaryContent(ctx, billJson, totals, pad, innerW, opts);
+  drawFooter(ctx, totalH, pad, pageInfo);
+  return canvas;
+}
+
+async function renderCombinedCanvas(billJson, totals, pageInfo, opts = {}) {
+  const pad = 44;
+  const innerW = CANVAS_WIDTH - pad * 2;
+  const receipts = pageInfo.receipts || [];
+  const gridRows = Math.ceil(receipts.length / 2);
+  const summaryEndY = measureSummaryContentHeight(billJson, totals);
+  const totalH = Math.min(
+    MAX_CANVAS_HEIGHT,
+    summaryEndY + COMBINED_SECTION_OVERHEAD + gridRows * RECEIPT_ROW_STEP + FOOTER_PADDING
+  );
+
+  const canvas = document.createElement('canvas');
+  canvas.width = CANVAS_WIDTH;
+  canvas.height = totalH;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, totalH);
+
+  let y = drawSummaryContent(ctx, billJson, totals, pad, innerW, opts);
+
+  // Divider + Section Title
+  ctx.fillStyle = COLORS.border;
+  ctx.fillRect(pad, y, innerW, 2);
+  y += 42;
+
+  const sectionNum = (billJson.expenses || []).length > 0 ? '三' : '二';
+  const totalCount = pageInfo.totalReceiptCount || receipts.length;
+  const sub =
+    totalCount > receipts.length
+      ? `（本页显示前 ${receipts.length} 张 / 共 ${totalCount} 张）`
+      : `（共 ${receipts.length} 张）`;
+
+  ctx.fillStyle = COLORS.navy;
+  ctx.font = `700 24px ${FONT_FAMILY}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(`${sectionNum}、刷卡与发票凭证${sub}`, pad, y);
+  y += 26;
+
+  await drawReceiptGrid(ctx, receipts, y, pad, innerW);
+  drawFooter(ctx, totalH, pad, pageInfo);
+  return canvas;
+}
+
+async function renderReceiptsCanvas(billJson, pageInfo) {
+  const pad = 44;
+  const innerW = CANVAS_WIDTH - pad * 2;
+  const receipts = pageInfo.receipts || [];
+  const gridRows = Math.ceil(receipts.length / 2);
+  const totalH = Math.min(MAX_CANVAS_HEIGHT, 140 + gridRows * RECEIPT_ROW_STEP + 70);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = CANVAS_WIDTH;
+  canvas.height = totalH;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, totalH);
+
+  // Header
+  ctx.fillStyle = COLORS.navy;
+  ctx.fillRect(0, 0, CANVAS_WIDTH, 110);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 32px ${FONT_FAMILY}`;
+  drawTruncatedText(ctx, `${billJson.title} · 刷卡凭证附页`, pad, 68, innerW - 160);
+  ctx.font = `400 20px ${FONT_FAMILY}`;
+  ctx.textAlign = 'right';
+  ctx.fillText(`第 ${pageInfo.pageIndex} / ${pageInfo.totalPages} 页`, CANVAS_WIDTH - pad, 66);
+
+  await drawReceiptGrid(ctx, receipts, 140, pad, innerW);
+  return canvas;
+}
+
+export function collectTripDates(dayRecords = [], expenses = []) {
+  const dateSet = new Set();
+  for (const d of dayRecords || []) {
+    if (d?.date) dateSet.add(String(d.date));
+  }
+  for (const e of expenses || []) {
+    if (e?.date) dateSet.add(String(e.date));
+  }
+  return [...dateSet].sort((a, b) => a.localeCompare(b));
+}
+
+export function filterBundleByDate(trip, dayRecords = [], expenses = [], receipts = [], dateStr) {
+  const dayRecordsForDate = (dayRecords || []).filter((d) => d.date === dateStr);
+  const expensesForDate = (expenses || []).filter((e) => e.date === dateStr);
+  const neededReceiptIds = new Set();
+  for (const d of dayRecordsForDate) {
+    for (const p of d.parkingItems || []) {
+      if (p?.receiptId) neededReceiptIds.add(p.receiptId);
+    }
+  }
+  for (const e of expensesForDate) {
+    if (e?.receiptId) neededReceiptIds.add(e.receiptId);
+  }
+  const receiptsForDate = (receipts || []).filter((r) => neededReceiptIds.has(r.id));
+  const dayTrip = { ...(trip || {}), prepaid: null };
+  return {
+    trip: dayTrip,
+    dayRecords: dayRecordsForDate,
+    expenses: expensesForDate,
+    receipts: receiptsForDate,
+  };
+}
+
+export async function renderBillPagesToBlobs(
+  trip,
+  dayRecords,
+  expenses,
+  receipts,
+  { includeReceipts = true, mergeReceipts = false, headerTitle = null, filePrefix = null, date = null } = {}
+) {
+  const exportResult = buildBillExport(trip, dayRecords, expenses, receipts);
+  const totals = calcTripTotals(trip, dayRecords, expenses);
+  const pages = planBillPages(exportResult, totals, { includeReceipts, mergeReceipts });
+  const safeTitle = (exportResult.billJson.title || 'bill').replace(/[\\/:*?"<>|]/g, '_');
+  const baseName = filePrefix || `${safeTitle}_对账单`;
+
+  const results = [];
+  for (const page of pages) {
+    let canvas;
+    if (page.type === 'combined') {
+      canvas = await renderCombinedCanvas(exportResult.billJson, totals, page, { headerTitle });
+    } else if (page.type === 'summary') {
+      canvas = renderSummaryCanvas(exportResult.billJson, totals, page, { headerTitle });
+    } else {
+      canvas = await renderReceiptsCanvas(exportResult.billJson, page);
+    }
+    const blob = await canvasToPngBlob(canvas);
+    const suffix = pages.length > 1 ? `_P${page.pageIndex}` : '';
+    results.push({
+      filename: `${baseName}${suffix}.png`,
+      blob,
+      pageIndex: page.pageIndex,
+      totalPages: page.totalPages,
+      date,
+    });
+  }
+  return results;
+}
+
+export async function renderSingleDayToBlobs(
+  trip,
+  dayRecords,
+  expenses,
+  receipts,
+  dateStr,
+  { includeReceipts = true } = {}
+) {
+  const sliced = filterBundleByDate(trip, dayRecords, expenses, receipts, dateStr);
+  const safeTitle = (trip?.title || 'bill').replace(/[\\/:*?"<>|]/g, '_');
+  const shortDate = String(dateStr || '').slice(5);
+  return renderBillPagesToBlobs(sliced.trip, sliced.dayRecords, sliced.expenses, sliced.receipts, {
+    includeReceipts,
+    mergeReceipts: true,
+    headerTitle: `${trip?.title || '行程'} · ${shortDate} 当日对账单`,
+    filePrefix: `${safeTitle}_${dateStr}_当日对账单`,
+    date: dateStr,
+  });
+}
+
+export async function renderAllDaysToBlobs(
+  trip,
+  dayRecords,
+  expenses,
+  receipts,
+  { includeReceipts = true } = {}
+) {
+  const dates = collectTripDates(dayRecords, expenses);
+  const allPages = [];
+  for (const dateStr of dates) {
+    const dayPages = await renderSingleDayToBlobs(trip, dayRecords, expenses, receipts, dateStr, {
+      includeReceipts,
+    });
+    allPages.push(...dayPages);
+  }
+  return allPages.map((p, idx) => ({
+    ...p,
+    pageIndex: idx + 1,
+    totalPages: allPages.length,
+  }));
+}

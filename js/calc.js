@@ -1,0 +1,222 @@
+import { DEFAULT_RATES } from './model.js';
+
+export function roundMan(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 10000) / 10000;
+}
+
+export function krwToMan(krw) {
+  const num = Number(krw);
+  if (!Number.isFinite(num)) return 0;
+  return roundMan(num / 10000);
+}
+
+export function manToKrw(man) {
+  const num = Number(man);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(roundMan(num) * 10000);
+}
+
+export function formatMan(val) {
+  const n = roundMan(val);
+  if (Number.isInteger(n)) return String(n);
+  return String(Number(n.toFixed(4)));
+}
+
+export function formatKrw(krw) {
+  const n = Math.round(Number(krw) || 0);
+  return `₩${n.toLocaleString('en-US')}`;
+}
+
+function parseTimeToMinutes(timeStr) {
+  if (!timeStr || typeof timeStr !== 'string') return null;
+  const match = timeStr.trim().replace(/：/g, ':').match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+export function formatTimeRangeInput(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/：/g, ':').replace(/[～~—–到至]/g, '-');
+  // Preserve explicit single-digit hour format like "9:30-17:30" or "9:30"
+  if (/^\s*\d:\d{0,2}(\s*-\s*\d{0,2}:?\d{0,2})?\s*$/.test(cleaned)) {
+    return cleaned.replace(/\s+/g, '');
+  }
+  // Handle "1445-2115" or pure digits "14452115"
+  const digits = cleaned.replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}:${digits.slice(2)}`;
+  if (digits.length <= 6) return `${digits.slice(0, 2)}:${digits.slice(2, 4)}-${digits.slice(4)}`;
+  return `${digits.slice(0, 2)}:${digits.slice(2, 4)}-${digits.slice(4, 6)}:${digits.slice(6)}`;
+}
+
+export function parseTimeRange(raw) {
+  if (!raw || typeof raw !== 'string') return { startTime: '', endTime: '' };
+  const pre = raw.trim().replace(/：/g, ':').replace(/[～~—–到至]/g, '-');
+  const normalized = /^\d{4}\s*[- ]?\s*\d{4}$/.test(pre) ? formatTimeRangeInput(pre) : pre;
+  const match = normalized.match(/^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/);
+  if (!match) {
+    const single = normalized.match(/^(\d{1,2}):(\d{2})$/);
+    if (single) {
+      const sh = Number(single[1]);
+      const sm = Number(single[2]);
+      if (sh >= 0 && sh <= 23 && sm >= 0 && sm <= 59) {
+        return { startTime: `${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}`, endTime: '' };
+      }
+    }
+    return { startTime: normalized, endTime: '' };
+  }
+  const sh = Number(match[1]);
+  const sm = Number(match[2]);
+  const eh = Number(match[3]);
+  const em = Number(match[4]);
+  if (sh > 23 || sm > 59 || eh > 23 || em > 59) {
+    return { startTime: normalized, endTime: '' };
+  }
+  return {
+    startTime: `${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}`,
+    endTime: `${String(eh).padStart(2, '0')}:${String(em).padStart(2, '0')}`,
+  };
+}
+
+export function calcDurationHours(startTime, endTime) {
+  const start = parseTimeToMinutes(startTime);
+  const end = parseTimeToMinutes(endTime);
+  if (start === null || end === null) return null;
+  let diff = end - start;
+  if (diff < 0) diff += 24 * 60;
+  return Math.round((diff / 60) * 100) / 100;
+}
+
+export function suggestOvertimeFee(startTime, endTime, rates = DEFAULT_RATES) {
+  const hours = calcDurationHours(startTime, endTime);
+  if (hours === null) return null;
+  const baseHours = Number.isFinite(Number(rates?.baseHours)) ? Number(rates.baseHours) : DEFAULT_RATES.baseHours;
+  const perHour = Number.isFinite(Number(rates?.overtimePerHour))
+    ? Number(rates.overtimePerHour)
+    : DEFAULT_RATES.overtimePerHour;
+  if (hours <= baseHours) {
+    return { hours, overtimeHours: 0, suggestedFee: 0 };
+  }
+  const overtimeHours = Math.ceil(hours - baseHours);
+  return {
+    hours,
+    overtimeHours,
+    suggestedFee: roundMan(overtimeHours * perHour),
+  };
+}
+
+export function sumParking(parkingItems) {
+  if (!Array.isArray(parkingItems) || parkingItems.length === 0) return 0;
+  let total = 0;
+  for (const item of parkingItems) {
+    const amt = Number(item?.amount);
+    if (Number.isFinite(amt) && amt > 0) {
+      total = roundMan(total + amt);
+    }
+  }
+  return total;
+}
+
+export function isActiveExpense(exp) {
+  return Boolean(exp) && !exp.isPending && exp.amount !== null && Number.isFinite(Number(exp.amount));
+}
+
+export function buildDayExpenseSummary(expenses) {
+  if (!Array.isArray(expenses) || expenses.length === 0) return '';
+  const groups = new Map();
+  for (const exp of expenses) {
+    if (!isActiveExpense(exp)) continue;
+    const key = (exp.category || exp.item || '其他').trim();
+    const cur = groups.get(key) || { key, amount: 0, count: 0 };
+    cur.amount = roundMan(cur.amount + Number(exp.amount));
+    cur.count += 1;
+    groups.set(key, cur);
+  }
+  if (groups.size === 0) return '';
+  const sorted = [...groups.values()].sort((a, b) => b.amount - a.amount);
+  return sorted
+    .map((g) => (g.count > 1 ? `${g.key}(${g.count}笔) ${formatMan(g.amount)}` : `${g.key} ${formatMan(g.amount)}`))
+    .join(' · ');
+}
+
+export function calcTripTotals(trip, dayRecords = [], expenses = []) {
+  const sortedDays = [...dayRecords].sort((a, b) => {
+    const dc = String(a.date).localeCompare(String(b.date));
+    if (dc !== 0) return dc;
+    return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+  });
+
+  const dayMap = {};
+  const dayDateById = {};
+  const firstDayByDate = {};
+  for (const d of sortedDays) {
+    const airport = Number.isFinite(Number(d.airport)) ? roundMan(d.airport) : 0;
+    const charter = Number.isFinite(Number(d.charter)) ? roundMan(d.charter) : 0;
+    const overtime = Number.isFinite(Number(d.overtime)) ? roundMan(d.overtime) : 0;
+    const parking = sumParking(d.parkingItems);
+    const car = roundMan(airport + charter + overtime + parking);
+    dayMap[d.id] = {
+      airport,
+      charter,
+      overtime,
+      parking,
+      car,
+      reimburse: 0,
+      total: car,
+      expenses: [],
+    };
+    dayDateById[d.id] = d.date;
+    if (!firstDayByDate[d.date]) {
+      firstDayByDate[d.date] = d.id;
+    }
+  }
+
+  let pendingCount = 0;
+  let unattachedReimburse = 0;
+  for (const exp of expenses) {
+    if (!isActiveExpense(exp)) {
+      if (exp?.isPending) pendingCount += 1;
+      continue;
+    }
+    const amt = roundMan(exp.amount);
+    const matchesOwnDate = exp.dayRecordId && dayMap[exp.dayRecordId] && (!exp.date || dayDateById[exp.dayRecordId] === exp.date);
+    const targetDayId =
+      (matchesOwnDate ? exp.dayRecordId : null) ||
+      (exp.date && firstDayByDate[exp.date] ? firstDayByDate[exp.date] : null);
+    if (targetDayId) {
+      dayMap[targetDayId].expenses.push(exp);
+      dayMap[targetDayId].reimburse = roundMan(dayMap[targetDayId].reimburse + amt);
+      dayMap[targetDayId].total = roundMan(dayMap[targetDayId].car + dayMap[targetDayId].reimburse);
+    } else {
+      unattachedReimburse = roundMan(unattachedReimburse + amt);
+    }
+  }
+
+  let carTotal = 0;
+  let reimburseTotal = unattachedReimburse;
+  for (const d of sortedDays) {
+    carTotal = roundMan(carTotal + dayMap[d.id].car);
+    reimburseTotal = roundMan(reimburseTotal + dayMap[d.id].reimburse);
+  }
+  const grandTotal = roundMan(carTotal + reimburseTotal);
+  const krwTotal = manToKrw(grandTotal);
+  const hasPrepaid = trip?.prepaid !== null && trip?.prepaid !== undefined && Number.isFinite(Number(trip.prepaid));
+  const prepaid = hasPrepaid ? roundMan(trip.prepaid) : null;
+  const change = hasPrepaid ? roundMan(prepaid - grandTotal) : null;
+
+  return {
+    carTotal,
+    reimburseTotal,
+    grandTotal,
+    krwTotal,
+    prepaid,
+    change,
+    pendingCount,
+    dayMap,
+  };
+}

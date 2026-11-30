@@ -1,0 +1,1455 @@
+import {
+  DEFAULT_RATES,
+  EXPENSE_CATEGORIES,
+  PAYMENT_METHODS,
+  VEHICLE_PRESETS,
+  createDayRecord,
+  createExpense,
+  createReceipt,
+  createTrip,
+  getVehiclePreset,
+  todayIsoDate,
+} from './model.js';
+import {
+  calcTripTotals,
+  formatKrw,
+  formatMan,
+  formatTimeRangeInput,
+  krwToMan,
+  manToKrw,
+  parseTimeRange,
+  roundMan,
+  suggestOvertimeFee,
+  sumParking,
+} from './calc.js';
+import { buildBackupJson, buildBillExport, parseBackupJson } from './exporter.js';
+import { createZipBlob } from './zip.js';
+import {
+  deleteDayRecord,
+  deleteExpense,
+  deleteTripCascade,
+  getTripBundle,
+  importTripBundle,
+  listTrips,
+  saveDayRecord,
+  saveExpense,
+  saveReceipt,
+  saveTrip,
+} from './db.js';
+import { compressReceiptImage } from './image.js';
+import {
+  renderAllDaysToBlobs,
+  renderBillPagesToBlobs,
+  renderSingleDayToBlobs,
+} from './png-renderer.js';
+
+const state = {
+  view: 'trips', // 'trips' | 'trip'
+  trips: [],
+  filterStatus: 'all', // 'all' | 'active' | 'settled'
+  currentTripId: null,
+  bundle: null, // { trip, dayRecords, expenses, receipts }
+};
+
+const topBar = document.getElementById('topBar');
+const mainContent = document.getElementById('mainContent');
+const bottomBar = document.getElementById('bottomBar');
+const modalBackdrop = document.getElementById('modalBackdrop');
+const modalSheet = document.getElementById('modalSheet');
+const placeholderFileInput = document.getElementById('placeholderFileInput');
+const backupImportInput = document.getElementById('backupImportInput');
+const toastEl = document.getElementById('toast');
+
+let toastTimer = null;
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2600);
+}
+
+function escapeHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function openModal(html) {
+  modalSheet.innerHTML = html;
+  modalBackdrop.classList.remove('hidden');
+}
+
+function closeModal() {
+  modalBackdrop.classList.add('hidden');
+  modalSheet.innerHTML = '';
+}
+
+modalBackdrop.addEventListener('click', (e) => {
+  if (e.target === modalBackdrop) closeModal();
+});
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function dataUrlToBlob(dataUrl) {
+  const parts = String(dataUrl || '').split(',');
+  if (parts.length < 2) return null;
+  const mimeMatch = parts[0].match(/data:([^;]+);base64/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binStr = atob(parts[1]);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+async function refreshTrips() {
+  state.trips = await listTrips();
+  render();
+}
+
+async function openTrip(tripId) {
+  state.currentTripId = tripId;
+  state.bundle = await getTripBundle(tripId);
+  if (!state.bundle.trip) {
+    state.view = 'trips';
+    await refreshTrips();
+    return;
+  }
+  state.view = 'trip';
+  render();
+}
+
+async function reloadCurrentTrip() {
+  if (!state.currentTripId) return;
+  state.bundle = await getTripBundle(state.currentTripId);
+  render();
+}
+
+// ============================================================================
+// RENDERERS
+// ============================================================================
+
+function render() {
+  if (state.view === 'trips') {
+    bottomBar.classList.add('hidden');
+    renderTripsView();
+  } else {
+    bottomBar.classList.remove('hidden');
+    renderTripDetailView();
+  }
+}
+
+function renderTripsView() {
+  topBar.innerHTML = `
+    <div>
+      <h1>韩国行程代付记账</h1>
+      <div class="top-bar-sub">纯离线本地保存 · 零 API Key</div>
+    </div>
+    <div class="row-inline">
+      <button class="icon-btn" id="btnImportBackup">导入备份</button>
+      <button class="icon-btn" id="btnNewTrip">＋ 新行程</button>
+    </div>
+  `;
+
+  document.getElementById('btnNewTrip').onclick = () => openTripModal();
+  document.getElementById('btnImportBackup').onclick = () => backupImportInput.click();
+
+  const filtered = state.trips.filter((t) =>
+    state.filterStatus === 'all' ? true : t.status === state.filterStatus
+  );
+
+  const filterBar = `
+    <div class="pill-group" style="margin-bottom: 12px;">
+      <button class="pill ${state.filterStatus === 'all' ? 'active' : ''}" data-filter="all">全部 (${state.trips.length})</button>
+      <button class="pill ${state.filterStatus === 'active' ? 'active' : ''}" data-filter="active">进行中</button>
+      <button class="pill ${state.filterStatus === 'settled' ? 'active' : ''}" data-filter="settled">已结清</button>
+    </div>
+  `;
+
+  if (filtered.length === 0) {
+    mainContent.innerHTML = `
+      ${filterBar}
+      <div class="card empty-state">
+        <div style="font-size: 36px; margin-bottom: 8px;">🧾</div>
+        <div style="font-weight: 700; color: var(--navy-dark); margin-bottom: 6px;">还没有行程账本</div>
+        <div style="font-size: 13px; margin-bottom: 16px;">按每次出行或客户建一个账本，出门离线随手记用车、停车和代付截图</div>
+        <button class="btn btn-primary" id="btnEmptyNewTrip">＋ 新建第一个行程</button>
+      </div>
+    `;
+    document.getElementById('btnEmptyNewTrip').onclick = () => openTripModal();
+  } else {
+    mainContent.innerHTML = `
+      ${filterBar}
+      ${filtered
+        .map(
+          (t) => `
+        <div class="card trip-card" data-open-trip="${escapeHtml(t.id)}">
+          <div class="trip-card-head">
+            <div class="trip-title">${escapeHtml(t.title || '未命名行程')}</div>
+            <span class="badge ${t.status === 'settled' ? 'settled' : ''}">${t.status === 'settled' ? '已结清' : '进行中'}</span>
+          </div>
+          <div class="trip-meta">
+            ${t.clientName ? `<span>客户：${escapeHtml(t.clientName)}</span>` : ''}
+            ${t.defaultDriver ? `<span>默认司机：${escapeHtml(t.defaultDriver)}</span>` : ''}
+            ${t.prepaid !== null && t.prepaid !== undefined ? `<span>预付：${formatMan(t.prepaid)}万</span>` : ''}
+          </div>
+        </div>
+      `
+        )
+        .join('')}
+    `;
+  }
+
+  mainContent.querySelectorAll('[data-filter]').forEach((btn) => {
+    btn.onclick = () => {
+      state.filterStatus = btn.dataset.filter;
+      render();
+    };
+  });
+  mainContent.querySelectorAll('[data-open-trip]').forEach((el) => {
+    el.onclick = () => openTrip(el.dataset.openTrip);
+  });
+}
+
+function renderTripDetailView() {
+  const { trip, dayRecords, expenses, receipts } = state.bundle;
+  const totals = calcTripTotals(trip, dayRecords, expenses);
+  const receiptMap = new Map(receipts.map((r) => [r.id, r]));
+
+  topBar.innerHTML = `
+    <div class="row-inline" style="min-width: 0;">
+      <button class="icon-btn" id="btnBackTrips">←</button>
+      <div style="min-width: 0;">
+        <h1>${escapeHtml(trip.title || '行程账单')}</h1>
+        <div class="top-bar-sub">${trip.clientName ? `客户 ${escapeHtml(trip.clientName)} · ` : ''}${formatKrw(totals.krwTotal)}</div>
+      </div>
+    </div>
+    <button class="icon-btn" id="btnTripSettings">设置</button>
+  `;
+
+  document.getElementById('btnBackTrips').onclick = async () => {
+    state.view = 'trips';
+    await refreshTrips();
+  };
+  document.getElementById('btnTripSettings').onclick = () => openTripModal(trip);
+
+  const kpi4 =
+    totals.prepaid !== null
+      ? {
+          label: totals.change >= 0 ? '预付后应找零（万）' : '尚需补付（万）',
+          value: formatMan(Math.abs(totals.change)),
+          cls: totals.change >= 0 ? 'green' : 'red',
+        }
+      : {
+          label: '折合韩元总额',
+          value: formatKrw(totals.krwTotal),
+          cls: '',
+        };
+
+  const pendingItems = expenses.filter((e) => e.isPending);
+  const pendingHtml =
+    pendingItems.length > 0
+      ? `
+      <div class="pending-banner">
+        <span>⚠️ 有 ${pendingItems.length} 笔截图待补填金额</span>
+        <button class="mini-btn" id="btnFillFirstPending">立刻补填</button>
+      </div>
+    `
+      : '';
+
+  // Group dayRecords and orphan expenses by date
+  const dateSet = new Set();
+  dayRecords.forEach((d) => dateSet.add(d.date));
+  expenses.forEach((e) => dateSet.add(e.date));
+  const sortedDates = [...dateSet].sort((a, b) => a.localeCompare(b));
+
+  const dayListHtml =
+    sortedDates.length === 0
+      ? `
+      <div class="card empty-state">
+        <div style="font-size: 32px; margin-bottom: 6px;">🚗</div>
+        <div style="font-weight: 600; color: var(--navy-dark);">行程还是空的</div>
+        <div style="font-size: 13px; margin-top: 4px;">点底部按钮随时记代付、先传刷卡截图，或添加每日用车与停车费</div>
+      </div>
+    `
+      : sortedDates
+          .map((dateStr) => {
+            const rowsForDate = dayRecords
+              .filter((d) => d.date === dateStr)
+              .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+            const firstRowId = rowsForDate[0]?.id || null;
+            const validRowIds = new Set(rowsForDate.map((r) => r.id));
+
+            const rowsHtml = rowsForDate
+              .map((d) => {
+                const stat = totals.dayMap[d.id] || { car: 0, reimburse: 0, total: 0 };
+                const rowExps = expenses.filter(
+                  (e) =>
+                    e.date === dateStr &&
+                    (e.dayRecordId === d.id ||
+                      (d.id === firstRowId && (!e.dayRecordId || !validRowIds.has(e.dayRecordId))))
+                );
+                const parkingSum = sumParking(d.parkingItems);
+                const cashPark = sumParking((d.parkingItems || []).filter((p) => p.method === '现金'));
+
+                const chips = [];
+                if (d.startTime || d.endTime) chips.push(`时间 <strong>${escapeHtml(d.startTime || '?')}-${escapeHtml(d.endTime || '?')}</strong>`);
+                if (d.airport) chips.push(`接送机 <strong>${formatMan(d.airport)}万</strong>`);
+                if (d.charter) chips.push(`包车 <strong>${formatMan(d.charter)}万</strong>`);
+                if (d.overtime) chips.push(`超时 <strong>${formatMan(d.overtime)}万</strong>`);
+                if (parkingSum > 0) {
+                  chips.push(`停车 <strong>${formatMan(parkingSum)}万</strong>`);
+                }
+
+                const rowVehicle = getVehiclePreset(d.vehicleType || trip.vehicleType);
+                return `
+                  <div class="card">
+                    <div class="day-row-head">
+                      <div>
+                        <span class="badge">${escapeHtml(d.driver || trip.defaultDriver || '主车')}</span>
+                        <span class="badge" style="background: #F1F5F9; color: var(--muted); margin-left: 4px;">${escapeHtml(rowVehicle.shortName)}</span>
+                        <span style="font-size: 13px; color: var(--muted); margin-left: 6px;">小计 <strong style="color: var(--navy-dark);">${formatMan(stat.total)}万</strong></span>
+                      </div>
+                      <div class="row-inline">
+                        <button class="mini-btn" data-add-exp-day="${escapeHtml(d.id)}" data-add-exp-date="${escapeHtml(dateStr)}">＋代付</button>
+                        <button class="mini-btn" data-edit-day="${escapeHtml(d.id)}">编辑用车</button>
+                      </div>
+                    </div>
+                    ${chips.length > 0 ? `<div class="chips-row">${chips.map((c) => `<span class="fee-chip">${c}</span>`).join('')}</div>` : ''}
+                    ${d.note ? `<div style="font-size: 12px; color: var(--muted); margin-top: 6px;">备注：${escapeHtml(d.note)}</div>` : ''}
+                    ${renderExpenseItemsHtml(rowExps, receiptMap)}
+                  </div>
+                `;
+              })
+              .join('');
+
+            const orphanExps = rowsForDate.length === 0 ? expenses.filter((e) => e.date === dateStr) : [];
+            const orphanHtml =
+              orphanExps.length > 0
+                ? `<div class="card"><div class="day-row-head"><span class="badge">仅代付记录</span><button class="mini-btn" data-add-day-date="${escapeHtml(dateStr)}">＋补录用车</button></div>${renderExpenseItemsHtml(orphanExps, receiptMap)}</div>`
+                : '';
+
+            return `
+              <div class="day-group-header">
+                <div class="day-date-title">📅 ${escapeHtml(dateStr)}</div>
+                <div class="row-inline" style="gap: 6px;">
+                  <button class="mini-btn" data-export-day="${escapeHtml(dateStr)}">📸 存当日图</button>
+                  <button class="mini-btn" data-add-day-date="${escapeHtml(dateStr)}">＋ 加一台车/司机</button>
+                </div>
+              </div>
+              ${rowsHtml}
+              ${orphanHtml}
+            `;
+          })
+          .join('');
+
+  mainContent.innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi-box">
+        <div class="kpi-label">用车合计（万）</div>
+        <div class="kpi-value">${formatMan(totals.carTotal)}</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">代付合计（万）</div>
+        <div class="kpi-value">${formatMan(totals.reimburseTotal)}</div>
+      </div>
+      <div class="kpi-box highlight">
+        <div class="kpi-label">应收总计（万）</div>
+        <div class="kpi-value">${formatMan(totals.grandTotal)}</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">${kpi4.label}</div>
+        <div class="kpi-value ${kpi4.cls}" style="font-size: ${kpi4.value.length > 9 ? '16px' : '20px'};">${kpi4.value}</div>
+      </div>
+    </div>
+    ${pendingHtml}
+    ${dayListHtml}
+  `;
+
+  if (pendingItems.length > 0) {
+    document.getElementById('btnFillFirstPending').onclick = () => openExpenseModal(pendingItems[0]);
+  }
+  mainContent.querySelectorAll('[data-edit-day]').forEach((btn) => {
+    btn.onclick = () => {
+      const rec = dayRecords.find((d) => d.id === btn.dataset.editDay);
+      if (rec) openDayModal(rec);
+    };
+  });
+  mainContent.querySelectorAll('[data-add-day-date]').forEach((btn) => {
+    btn.onclick = () => openDayModal(null, btn.dataset.addDayDate);
+  });
+  mainContent.querySelectorAll('[data-export-day]').forEach((btn) => {
+    btn.onclick = async () => {
+      const dateStr = btn.dataset.exportDay;
+      const dayPending = expenses.filter((e) => e.date === dateStr && e.isPending).length;
+      if (dayPending > 0 && !confirm(`${dateStr} 仍有 ${dayPending} 笔待补填截图。是否跳过它们继续生成当日对账图？`)) {
+        return;
+      }
+      showToast(`正在生成 ${dateStr} 当日对账图…`);
+      try {
+        const pages = await renderSingleDayToBlobs(trip, dayRecords, expenses, receipts, dateStr, {
+          includeReceipts: true,
+        });
+        openPngPreviewModal(pages, `${dateStr} 当日对账图`);
+      } catch (err) {
+        showToast(`生成失败：${err.message}`);
+      }
+    };
+  });
+  mainContent.querySelectorAll('[data-add-exp-day]').forEach((btn) => {
+    btn.onclick = () => openExpenseModal(null, btn.dataset.addExpDate, btn.dataset.addExpDay);
+  });
+  mainContent.querySelectorAll('[data-edit-exp]').forEach((el) => {
+    el.onclick = () => {
+      const exp = expenses.find((e) => e.id === el.dataset.editExp);
+      if (exp) openExpenseModal(exp);
+    };
+  });
+}
+
+function renderExpenseItemsHtml(exps, receiptMap) {
+  if (!exps || exps.length === 0) return '';
+  return `
+    <div class="expense-list">
+      ${exps
+        .map((e) => {
+          const rc = e.receiptId ? receiptMap.get(e.receiptId) : null;
+          return `
+            <div class="expense-item ${e.isPending ? 'pending' : ''}" data-edit-exp="${escapeHtml(e.id)}">
+              ${rc?.thumbDataUrl ? `<img class="expense-thumb" src="${rc.thumbDataUrl}" alt="凭证" />` : ''}
+              <div class="expense-info">
+                <div class="expense-title">
+                  ${e.isPending ? '<span class="badge warn" style="margin-right: 4px;">待补填</span>' : ''}
+                  ${escapeHtml(e.item || e.category || '代付消费')}
+                </div>
+                <div class="expense-sub">
+                  ${escapeHtml(e.category)} · ${escapeHtml(e.paymentMethod || '刷卡')}${e.note ? ` · ${escapeHtml(e.note)}` : ''}${rc ? ' · 📎已附截图' : ''}
+                </div>
+              </div>
+              <div class="expense-amount">${e.isPending ? '待填' : `${formatMan(e.amount)}万`}</div>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+// ============================================================================
+// MODALS: TRIP / DAY / EXPENSE / EXPORT
+// ============================================================================
+
+function openTripModal(existing = null) {
+  const t = existing ? { ...existing, rates: { ...existing.rates } } : createTrip({ title: '' });
+  let selectedVehicle = t.vehicleType || 'carnival';
+
+  function renderTripForm() {
+    openModal(`
+      <div class="modal-header">
+        <h2>${existing ? '行程设置' : '新建行程账本'}</h2>
+        <button class="mini-btn" id="btnCloseModal">关闭</button>
+      </div>
+      <div class="form-group">
+        <label>行程标题（如 11/7-11/11 或 Sam 11/12-11/17）*</label>
+        <input class="input" id="fTripTitle" value="${escapeHtml(t.title)}" placeholder="例如：Sam 11/7-11/11" />
+      </div>
+      <div class="form-group">
+        <label>默认使用车型（点选自动套用价目表）</label>
+        <div class="pill-group">
+          ${VEHICLE_PRESETS.map(
+            (v) =>
+              `<button type="button" class="pill ${selectedVehicle === v.id ? 'active' : ''}" data-trip-veh="${v.id}">${escapeHtml(v.shortName)} (${v.airport}/${v.charter}/${v.overtimePerHour}万)</button>`
+          ).join('')}
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="form-group">
+          <label>客户/对象名（选填）</label>
+          <input class="input" id="fTripClient" value="${escapeHtml(t.clientName)}" placeholder="如 Sam" />
+        </div>
+        <div class="form-group">
+          <label>默认司机名（选填）</label>
+          <input class="input" id="fTripDriver" value="${escapeHtml(t.defaultDriver)}" placeholder="如 自己/留空" />
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="form-group">
+          <label>预付金（万韩元，选填）</label>
+          <input class="input" type="number" step="any" id="fTripPrepaid" value="${t.prepaid ?? ''}" placeholder="如 1970" />
+        </div>
+        <div class="form-group">
+          <label>行程状态</label>
+          <select class="select" id="fTripStatus">
+            <option value="active" ${t.status === 'active' ? 'selected' : ''}>进行中</option>
+            <option value="settled" ${t.status === 'settled' ? 'selected' : ''}>已结清</option>
+          </select>
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="form-group">
+          <label>接送机默认（万）</label>
+          <input class="input" type="number" step="any" id="fRateAirport" value="${t.rates.airport}" />
+        </div>
+        <div class="form-group">
+          <label>包车默认（万/天）</label>
+          <input class="input" type="number" step="any" id="fRateCharter" value="${t.rates.charter}" />
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="form-group">
+          <label>基本工时（小时）</label>
+          <input class="input" type="number" step="any" id="fRateHours" value="${t.rates.baseHours}" />
+        </div>
+        <div class="form-group">
+          <label>超时单价（万/小时）</label>
+          <input class="input" type="number" step="any" id="fRateOvertime" value="${t.rates.overtimePerHour}" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>账单底部备注（选填）</label>
+        <input class="input" id="fTripFootnote" value="${escapeHtml(t.footnote)}" placeholder="如：汇率按当天结算" />
+      </div>
+      <div class="btn-row">
+        ${existing ? '<button class="btn btn-danger" id="btnDeleteTrip" style="flex: 0 0 96px;">删除</button>' : ''}
+        <button class="btn btn-primary" id="btnSaveTrip">保存行程</button>
+      </div>
+    `);
+
+    const syncTripInputs = () => {
+      t.title = document.getElementById('fTripTitle').value;
+      t.clientName = document.getElementById('fTripClient').value;
+      t.defaultDriver = document.getElementById('fTripDriver').value;
+      const prepaidRaw = document.getElementById('fTripPrepaid').value.trim();
+      t.prepaid = prepaidRaw === '' ? null : Number(prepaidRaw);
+      t.status = document.getElementById('fTripStatus').value;
+      t.footnote = document.getElementById('fTripFootnote').value;
+      t.rates = {
+        airport: Number(document.getElementById('fRateAirport').value) || DEFAULT_RATES.airport,
+        charter: Number(document.getElementById('fRateCharter').value) || DEFAULT_RATES.charter,
+        baseHours: Number(document.getElementById('fRateHours').value) || DEFAULT_RATES.baseHours,
+        overtimePerHour: Number(document.getElementById('fRateOvertime').value) || DEFAULT_RATES.overtimePerHour,
+      };
+    };
+
+    document.getElementById('btnCloseModal').onclick = closeModal;
+    modalSheet.querySelectorAll('[data-trip-veh]').forEach((btn) => {
+      btn.onclick = () => {
+        syncTripInputs();
+        selectedVehicle = btn.dataset.tripVeh;
+        const p = getVehiclePreset(selectedVehicle);
+        t.vehicleType = p.id;
+        t.rates = {
+          airport: p.airport,
+          charter: p.charter,
+          baseHours: p.baseHours,
+          overtimePerHour: p.overtimePerHour,
+        };
+        renderTripForm();
+      };
+    });
+
+    document.getElementById('btnSaveTrip').onclick = async () => {
+      syncTripInputs();
+      const title = t.title.trim();
+      if (!title) {
+        showToast('请先填写行程标题');
+        return;
+      }
+      const updated = createTrip({
+        ...t,
+        title,
+        vehicleType: selectedVehicle,
+      });
+      await saveTrip(updated);
+      closeModal();
+      showToast(existing ? '行程设置已更新' : '新行程已创建');
+      if (existing && state.view === 'trip') {
+        await reloadCurrentTrip();
+      } else {
+        await openTrip(updated.id);
+      }
+    };
+
+    if (existing) {
+      document.getElementById('btnDeleteTrip').onclick = async () => {
+        if (!confirm(`确定删除行程「${existing.title}」及其全部记录和截图吗？此操作不可撤销。`)) return;
+        await deleteTripCascade(existing.id);
+        closeModal();
+        state.view = 'trips';
+        state.currentTripId = null;
+        await refreshTrips();
+        showToast('行程已删除');
+      };
+    }
+  }
+
+  renderTripForm();
+}
+
+function openDayModal(existing = null, defaultDate = null) {
+  const { trip } = state.bundle;
+  const defaultVeh = getVehiclePreset(trip.vehicleType || 'carnival');
+  const rec = existing
+    ? { ...existing, parkingItems: (existing.parkingItems || []).map((p) => ({ ...p })) }
+    : createDayRecord({
+        tripId: trip.id,
+        date: defaultDate || todayIsoDate(),
+        vehicleType: defaultVeh.id,
+        charter: defaultVeh.charter,
+        driver: defaultDate ? '' : trip.defaultDriver,
+      });
+
+  let parkingItems = rec.parkingItems;
+  let timeRangeText = rec.startTime && rec.endTime ? `${rec.startTime}-${rec.endTime}` : rec.startTime || '';
+
+  function getActiveRates() {
+    const preset = getVehiclePreset(rec.vehicleType || trip.vehicleType || 'carnival');
+    return {
+      airport: preset.airport,
+      charter: preset.charter,
+      baseHours: preset.baseHours,
+      overtimePerHour: preset.overtimePerHour,
+    };
+  }
+
+  function renderDayForm() {
+    const activeVeh = getVehiclePreset(rec.vehicleType || trip.vehicleType || 'carnival');
+    const activeRates = getActiveRates();
+    const parsedTime = parseTimeRange(timeRangeText);
+    const otHint = suggestOvertimeFee(parsedTime.startTime, parsedTime.endTime, activeRates);
+    openModal(`
+      <div class="modal-header">
+        <h2>${existing ? '编辑用车与停车' : '记每日用车 / 加司机'}</h2>
+        <button class="mini-btn" id="btnCloseModal">关闭</button>
+      </div>
+      <div class="form-group">
+        <label>使用车型（自动按该车型标准计算超时费 ${activeRates.overtimePerHour}万/h）</label>
+        <div class="pill-group">
+          ${VEHICLE_PRESETS.map(
+            (v) =>
+              `<button type="button" class="pill ${activeVeh.id === v.id ? 'active' : ''}" data-day-veh="${v.id}">${escapeHtml(v.shortName)}</button>`
+          ).join('')}
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="form-group">
+          <label>日期</label>
+          <input class="input" type="date" id="fDayDate" value="${escapeHtml(rec.date)}" />
+        </div>
+        <div class="form-group">
+          <label>司机（如 副司机「吴」）</label>
+          <input class="input" id="fDayDriver" value="${escapeHtml(rec.driver)}" placeholder="留空表示主车" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>用车时间（直接输数字即可，自动加冒号和横杠）</label>
+        <div class="row-inline">
+          <input class="input" id="fDayTimeRange" inputmode="numeric" value="${escapeHtml(timeRangeText)}" placeholder="直接输 14452115 → 自动变 14:45-21:15" style="flex: 1;" />
+          ${timeRangeText ? '<button type="button" class="mini-btn" id="btnClearTime" style="padding: 10px 10px;">清空</button>' : ''}
+        </div>
+      </div>
+      <div id="otHintBox" style="font-size: 12px; color: var(--navy); margin: -4px 0 10px;">
+        ${
+          otHint
+            ? `已识别 ${parsedTime.startTime}-${parsedTime.endTime}（共 ${otHint.hours} 小时）${otHint.overtimeHours > 0 ? `，超出 ${otHint.overtimeHours} 小时（按${activeVeh.shortName}建议超时费 ${formatMan(otHint.suggestedFee)}万） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>` : '（未超时）'}`
+            : timeRangeText
+              ? '格式提示：如 14:45-21:15（支持中文冒号和跨午夜）'
+              : ''
+        }
+      </div>
+      <div class="row-2">
+        <div class="form-group">
+          <label>接送机（万）</label>
+          <div class="pill-group" style="margin-bottom: 6px;">
+            ${[9, 12, 25, 30]
+              .map(
+                (v) =>
+                  `<button type="button" class="mini-btn" data-quick-ap="${v}" style="${activeRates.airport === v ? 'border-color: var(--navy); background: var(--navy-soft);' : ''}">+${v}万</button>`
+              )
+              .join('')}
+          </div>
+          <input class="input" type="number" step="any" id="fDayAirport" value="${rec.airport ?? ''}" placeholder="9 / 12 / 25 / 30" />
+        </div>
+        <div class="form-group">
+          <label>包车（万）</label>
+          <div class="pill-group" style="margin-bottom: 6px;">
+            ${[30, 35, 60, 80]
+              .map(
+                (v) =>
+                  `<button type="button" class="mini-btn" data-quick-ch="${v}" style="${activeRates.charter === v ? 'border-color: var(--navy); background: var(--navy-soft);' : ''}">+${v}万</button>`
+              )
+              .join('')}
+          </div>
+          <input class="input" type="number" step="any" id="fDayCharter" value="${rec.charter ?? ''}" placeholder="30 / 35 / 60 / 80" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>超时费 / 按小时车费（万）</label>
+        <input class="input" type="number" step="any" id="fDayOvertime" value="${rec.overtime ?? ''}" placeholder="如 8、12、16" />
+      </div>
+
+      <div class="form-group">
+        <label>停车费明细（唯一入口，合计 ${formatMan(sumParking(parkingItems))} 万）</label>
+        <div id="parkingList" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px;">
+          ${parkingItems
+            .map(
+              (p, i) => `
+            <div class="row-inline" style="background: #F8FAFC; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border);">
+              <span style="flex: 1; font-size: 13px;"><strong>${formatMan(p.amount)}万</strong> · ${escapeHtml(p.method)}${p.note ? ` (${escapeHtml(p.note)})` : ''}${p.receiptId ? ' 📎' : ''}</span>
+              <button type="button" class="mini-btn danger" data-del-park="${i}">删</button>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+        <div class="row-inline">
+          <input class="input" type="number" step="any" id="fNewParkAmt" placeholder="金额(万)" style="flex: 1;" />
+          <select class="select" id="fNewParkMethod" style="width: 86px;">
+            <option value="现金">现金</option>
+            <option value="刷卡">刷卡</option>
+          </select>
+          <button type="button" class="mini-btn" id="btnAddParking" style="padding: 10px 12px;">＋加停车</button>
+        </div>
+        <div style="margin-top: 6px;">
+          <input type="file" id="fParkReceipt" accept="image/*" style="font-size: 12px;" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>当日备注（选填）</label>
+        <input class="input" id="fDayNote" value="${escapeHtml(rec.note)}" placeholder="如：高速费/特殊说明" />
+      </div>
+
+      <div class="btn-row">
+        ${existing ? '<button class="btn btn-danger" id="btnDeleteDay" style="flex: 0 0 90px;">删除</button>' : ''}
+        <button class="btn btn-primary" id="btnSaveDay">保存用车记录</button>
+      </div>
+    `);
+
+    const syncDraftFromInputs = () => {
+      rec.date = document.getElementById('fDayDate').value || todayIsoDate();
+      rec.driver = document.getElementById('fDayDriver').value.trim();
+      timeRangeText = document.getElementById('fDayTimeRange').value.trim();
+      const pt = parseTimeRange(timeRangeText);
+      rec.startTime = pt.startTime;
+      rec.endTime = pt.endTime;
+      const ap = document.getElementById('fDayAirport').value.trim();
+      const ch = document.getElementById('fDayCharter').value.trim();
+      const ot = document.getElementById('fDayOvertime').value.trim();
+      rec.airport = ap === '' ? null : Number(ap);
+      rec.charter = ch === '' ? null : Number(ch);
+      rec.overtime = ot === '' ? null : Number(ot);
+      rec.note = document.getElementById('fDayNote').value.trim();
+    };
+
+    document.getElementById('btnCloseModal').onclick = closeModal;
+    modalSheet.querySelectorAll('[data-day-veh]').forEach((btn) => {
+      btn.onclick = () => {
+        syncDraftFromInputs();
+        rec.vehicleType = btn.dataset.dayVeh;
+        const p = getVehiclePreset(rec.vehicleType);
+        rec.charter = p.charter;
+        renderDayForm();
+      };
+    });
+    modalSheet.querySelectorAll('[data-quick-ap]').forEach((btn) => {
+      btn.onclick = () => {
+        syncDraftFromInputs();
+        rec.airport = Number(btn.dataset.quickAp);
+        renderDayForm();
+      };
+    });
+    modalSheet.querySelectorAll('[data-quick-ch]').forEach((btn) => {
+      btn.onclick = () => {
+        syncDraftFromInputs();
+        rec.charter = Number(btn.dataset.quickCh);
+        renderDayForm();
+      };
+    });
+    const btnApplyOt = document.getElementById('btnApplyOt');
+    if (btnApplyOt && otHint) {
+      btnApplyOt.onclick = () => {
+        syncDraftFromInputs();
+        rec.overtime = otHint.suggestedFee;
+        renderDayForm();
+      };
+    }
+    const btnClearTime = document.getElementById('btnClearTime');
+    if (btnClearTime) {
+      btnClearTime.onclick = () => {
+        syncDraftFromInputs();
+        timeRangeText = '';
+        rec.startTime = '';
+        rec.endTime = '';
+        renderDayForm();
+      };
+    }
+    const timeInput = document.getElementById('fDayTimeRange');
+    timeInput.oninput = () => {
+      const formatted = formatTimeRangeInput(timeInput.value);
+      if (formatted !== timeInput.value) {
+        timeInput.value = formatted;
+      }
+      timeRangeText = formatted;
+      const pt = parseTimeRange(timeRangeText);
+      rec.startTime = pt.startTime;
+      rec.endTime = pt.endTime;
+      const liveOt = suggestOvertimeFee(pt.startTime, pt.endTime, activeRates);
+      const hintBox = document.getElementById('otHintBox');
+      if (hintBox) {
+        if (liveOt) {
+          hintBox.innerHTML = `已识别 ${pt.startTime}-${pt.endTime}（共 ${liveOt.hours} 小时）${
+            liveOt.overtimeHours > 0
+              ? `，超出 ${liveOt.overtimeHours} 小时（建议超时费 ${formatMan(liveOt.suggestedFee)}万） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>`
+              : '（未超时）'
+          }`;
+          const applyBtn = document.getElementById('btnApplyOt');
+          if (applyBtn) {
+            applyBtn.onclick = () => {
+              syncDraftFromInputs();
+              rec.overtime = liveOt.suggestedFee;
+              renderDayForm();
+            };
+          }
+        } else {
+          hintBox.textContent = timeRangeText ? '继续输入数字，如 14452115 自动变 14:45-21:15' : '';
+        }
+      }
+    };
+    timeInput.onchange = () => {
+      syncDraftFromInputs();
+      if (rec.startTime && rec.endTime) {
+        timeRangeText = `${rec.startTime}-${rec.endTime}`;
+      }
+      renderDayForm();
+    };
+    document.getElementById('btnAddParking').onclick = async (ev) => {
+      const btn = ev.currentTarget;
+      syncDraftFromInputs();
+      const amt = Number(document.getElementById('fNewParkAmt').value);
+      if (!Number.isFinite(amt) || amt <= 0) {
+        showToast('请输入有效停车费金额（万）');
+        return;
+      }
+      const method = document.getElementById('fNewParkMethod').value;
+      const fileInput = document.getElementById('fParkReceipt');
+      btn.disabled = true;
+      try {
+        let receiptId = null;
+        if (fileInput.files?.[0]) {
+          const comp = await compressReceiptImage(fileInput.files[0]);
+          const rc = createReceipt({
+            tripId: trip.id,
+            date: rec.date,
+            title: `停车费(${method})`,
+            ...comp,
+          });
+          await saveReceipt(rc);
+          receiptId = rc.id;
+        }
+        parkingItems.push({ amount: roundMan(amt), method, note: '', receiptId });
+        renderDayForm();
+      } catch (err) {
+        showToast(`添加停车费失败：${err.message || err}`);
+        btn.disabled = false;
+      }
+    };
+    modalSheet.querySelectorAll('[data-del-park]').forEach((btn) => {
+      btn.onclick = () => {
+        syncDraftFromInputs();
+        parkingItems.splice(Number(btn.dataset.delPark), 1);
+        renderDayForm();
+      };
+    });
+
+    document.getElementById('btnSaveDay').onclick = async () => {
+      const oldDate = existing?.date || null;
+      syncDraftFromInputs();
+      rec.parkingItems = parkingItems;
+      await saveDayRecord(rec);
+      if (existing && oldDate && oldDate !== rec.date) {
+        const linkedExps = state.bundle.expenses.filter((e) => e.dayRecordId === rec.id);
+        for (const le of linkedExps) {
+          await saveExpense({ ...le, date: rec.date });
+        }
+      }
+      closeModal();
+      showToast('用车记录已保存');
+      await reloadCurrentTrip();
+    };
+
+    if (existing) {
+      document.getElementById('btnDeleteDay').onclick = async () => {
+        if (!confirm('确定删除这条用车记录吗？（已记的代付消费不会删除）')) return;
+        await deleteDayRecord(existing.id);
+        closeModal();
+        showToast('已删除用车记录');
+        await reloadCurrentTrip();
+      };
+    }
+  }
+
+  renderDayForm();
+}
+
+function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordId = null) {
+  const { trip, dayRecords, receipts } = state.bundle;
+  const exp = existing
+    ? { ...existing }
+    : createExpense({
+        tripId: trip.id,
+        date: defaultDate || todayIsoDate(),
+        dayRecordId: defaultDayRecordId || null,
+        category: '中餐',
+        paymentMethod: '刷卡',
+        isPending: false,
+      });
+
+  let unitMode = 'man'; // 'man' | 'krw'
+  let selectedCategory = exp.category || '餐饮';
+  let selectedMethod = exp.paymentMethod || '刷卡';
+  let selectedReceiptId = exp.receiptId || null;
+  let pendingFile = null;
+  let savedStreak = 0;
+
+  function renderExpenseForm(autoFocusAmount = false) {
+    const { trip: curTrip, dayRecords: curDays, receipts: curReceipts } = state.bundle;
+    const sameDayRows = curDays
+      .filter((d) => d.date === exp.date)
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    const currentReceipt = selectedReceiptId ? curReceipts.find((r) => r.id === selectedReceiptId) : null;
+    const recentReceipts = [...curReceipts]
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+      .slice(0, 8);
+
+    openModal(`
+      <div class="modal-header">
+        <h2>${existing ? (existing.isPending ? '补填截图金额' : '编辑代付消费') : `随手记一笔代付${savedStreak > 0 ? `（已连记 ${savedStreak} 笔）` : ''}`}</h2>
+        <button class="mini-btn" id="btnCloseModal">关闭</button>
+      </div>
+
+      <div class="form-group">
+        <label>金额 <button type="button" class="mini-btn" id="btnToggleUnit">${unitMode === 'man' ? '当前：万韩元（点此切 원）' : '当前：韩元 원（点此切 万）'}</button></label>
+        <input class="input" type="number" step="any" inputmode="decimal" id="fExpAmount" value="${
+          exp.amount !== null && exp.amount !== undefined
+            ? unitMode === 'man'
+              ? exp.amount
+              : manToKrw(exp.amount)
+            : ''
+        }" placeholder="${unitMode === 'man' ? '输入万韩元，如 4.8 或 33.4' : '输入韩元，如 35000'}" style="font-size: 20px; font-weight: 700;" />
+        <div id="amountHint" style="font-size: 12px; color: var(--muted); margin-top: 4px;">
+          ${exp.amount ? `约 ${formatMan(exp.amount)} 万韩元（${formatKrw(manToKrw(exp.amount))}）` : '留空则保存为「待补填金额」草稿'}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>常用分类（停车费请在「用车/停车」记录）</label>
+        <div class="pill-group">
+          ${EXPENSE_CATEGORIES.map(
+            (cat) => `<button type="button" class="pill ${selectedCategory === cat ? 'active' : ''}" data-cat="${escapeHtml(cat)}">${escapeHtml(cat)}</button>`
+          ).join('')}
+        </div>
+      </div>
+
+      <div class="row-2">
+        <div class="form-group">
+          <label>项目 / 商户名（如 中饭、烤肉、衣服）</label>
+          <input class="input" id="fExpItem" value="${escapeHtml(exp.item)}" placeholder="如：烤肉 / 乐天免税" />
+        </div>
+        <div class="form-group">
+          <label>日期</label>
+          <input class="input" type="date" id="fExpDate" value="${escapeHtml(exp.date)}" />
+        </div>
+      </div>
+
+      ${
+        sameDayRows.length > 1
+          ? `
+        <div class="form-group">
+          <label>归属司机 / 车次（当日有多位司机）</label>
+          <select class="select" id="fExpDayRow">
+            ${sameDayRows
+              .map(
+                (r) =>
+                  `<option value="${escapeHtml(r.id)}" ${exp.dayRecordId === r.id ? 'selected' : ''}>${escapeHtml(r.driver || trip.defaultDriver || '主车')} ${escapeHtml(r.startTime ? `(${r.startTime}-${r.endTime || ''})` : '')}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+      `
+          : ''
+      }
+
+      <div class="row-2">
+        <div class="form-group">
+          <label>支付方式</label>
+          <div class="pill-group">
+            ${PAYMENT_METHODS.map(
+              (m) => `<button type="button" class="pill ${selectedMethod === m ? 'active' : ''}" data-method="${escapeHtml(m)}">${escapeHtml(m)}</button>`
+            ).join('')}
+          </div>
+        </div>
+        <div class="form-group">
+          <label>备注（选填）</label>
+          <input class="input" id="fExpNote" value="${escapeHtml(exp.note)}" placeholder="如：没退预约金" />
+        </div>
+      </div>
+
+      <details class="form-group" ${(pendingFile || currentReceipt) ? 'open' : ''} style="background: #F8FAFC; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;">
+        <summary style="font-size: 13px; font-weight: 600; color: var(--navy); cursor: pointer;">
+          📎 附刷卡记录截图（选填${pendingFile ? ` · 已选 ${escapeHtml(pendingFile.name)}` : currentReceipt ? ' · 已关联 1 张' : '，不传可直接保存'}）
+        </summary>
+        <div style="margin-top: 10px;">
+          ${pendingFile ? `<div class="badge" style="margin-bottom: 6px;">已选新图：${escapeHtml(pendingFile.name)}</div>` : ''}
+          ${!pendingFile && currentReceipt?.thumbDataUrl ? `<img src="${currentReceipt.thumbDataUrl}" style="width: 110px; border-radius: 8px; border: 1px solid var(--border); display: block; margin-bottom: 6px;" />` : ''}
+          <input type="file" id="fExpFile" accept="image/*" style="font-size: 13px;" />
+          ${
+            recentReceipts.length > 0
+              ? `
+            <div style="font-size: 12px; color: var(--muted); margin-top: 8px;">或点击关联本行程最近截图（一图多笔）：</div>
+            <div class="receipt-picker-grid">
+              ${recentReceipts
+                .map(
+                  (r) => `
+                <div class="receipt-pick-item ${!pendingFile && selectedReceiptId === r.id ? 'selected' : ''}" data-pick-rc="${escapeHtml(r.id)}">
+                  <img src="${r.thumbDataUrl}" alt="截图" />
+                  <div style="font-size: 10px; padding: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(r.title || r.date.slice(5))}</div>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+        </div>
+      </details>
+
+      <div class="btn-row">
+        ${
+          existing
+            ? '<button class="btn btn-danger" id="btnDeleteExp" style="flex: 0 0 90px;">删除</button><button class="btn btn-primary" id="btnSaveExp">保存修改</button>'
+            : '<button class="btn btn-secondary" id="btnSaveExp" style="flex: 0 0 116px;">保存并关闭</button><button class="btn btn-primary" id="btnSaveAndNext">保存并记下一笔</button>'
+        }
+      </div>
+    `);
+
+    const readInputs = () => {
+      const raw = document.getElementById('fExpAmount').value.trim();
+      if (raw === '') {
+        exp.amount = null;
+      } else {
+        const num = Number(raw);
+        exp.amount = Number.isFinite(num) ? (unitMode === 'man' ? roundMan(num) : krwToMan(num)) : null;
+      }
+      exp.item = document.getElementById('fExpItem').value.trim();
+      exp.date = document.getElementById('fExpDate').value || todayIsoDate();
+      exp.note = document.getElementById('fExpNote').value.trim();
+      const sel = document.getElementById('fExpDayRow');
+      if (sel) exp.dayRecordId = sel.value;
+    };
+
+    document.getElementById('btnCloseModal').onclick = closeModal;
+    document.getElementById('btnToggleUnit').onclick = () => {
+      readInputs();
+      unitMode = unitMode === 'man' ? 'krw' : 'man';
+      renderExpenseForm();
+    };
+    document.getElementById('fExpAmount').oninput = () => {
+      readInputs();
+      const hint = document.getElementById('amountHint');
+      hint.textContent =
+        exp.amount !== null
+          ? `约 ${formatMan(exp.amount)} 万韩元（${formatKrw(manToKrw(exp.amount))}）`
+          : '留空则保存为「待补填金额」草稿';
+    };
+    document.getElementById('fExpDate').onchange = () => {
+      readInputs();
+      const matchingRow = dayRecords.find((d) => d.id === exp.dayRecordId && d.date === exp.date);
+      if (!matchingRow) exp.dayRecordId = null;
+      renderExpenseForm();
+    };
+    modalSheet.querySelectorAll('[data-cat]').forEach((btn) => {
+      btn.onclick = () => {
+        readInputs();
+        selectedCategory = btn.dataset.cat;
+        renderExpenseForm();
+      };
+    });
+    modalSheet.querySelectorAll('[data-method]').forEach((btn) => {
+      btn.onclick = () => {
+        readInputs();
+        selectedMethod = btn.dataset.method;
+        renderExpenseForm();
+      };
+    });
+    modalSheet.querySelectorAll('[data-pick-rc]').forEach((el) => {
+      el.onclick = () => {
+        readInputs();
+        pendingFile = null;
+        selectedReceiptId = selectedReceiptId === el.dataset.pickRc ? null : el.dataset.pickRc;
+        renderExpenseForm();
+      };
+    });
+    document.getElementById('fExpFile').onchange = (ev) => {
+      pendingFile = ev.target.files?.[0] || null;
+      if (pendingFile) {
+        readInputs();
+        renderExpenseForm();
+      }
+    };
+
+    const doSaveExpense = async (keepOpen, btn) => {
+      readInputs();
+      btn.disabled = true;
+      try {
+        if (pendingFile) {
+          const comp = await compressReceiptImage(pendingFile);
+          const rc = createReceipt({
+            tripId: curTrip.id,
+            date: exp.date,
+            title: exp.item || selectedCategory,
+            ...comp,
+          });
+          await saveReceipt(rc);
+          selectedReceiptId = rc.id;
+        }
+        const matchingRow = state.bundle.dayRecords.find((d) => d.id === exp.dayRecordId && d.date === exp.date);
+        const next = createExpense({
+          ...exp,
+          tripId: curTrip.id,
+          dayRecordId: matchingRow ? matchingRow.id : null,
+          category: selectedCategory,
+          paymentMethod: selectedMethod,
+          receiptId: selectedReceiptId,
+          isPending: exp.amount === null,
+        });
+        await saveExpense(next);
+        state.bundle = await getTripBundle(state.currentTripId);
+        render();
+
+        if (keepOpen) {
+          savedStreak += 1;
+          const keepDate = next.date;
+          const keepDayRecordId = next.dayRecordId;
+          Object.assign(
+            exp,
+            createExpense({
+              tripId: curTrip.id,
+              date: keepDate,
+              dayRecordId: keepDayRecordId,
+              category: selectedCategory,
+              paymentMethod: selectedMethod,
+              isPending: false,
+            })
+          );
+          exp.amount = null;
+          selectedReceiptId = null;
+          pendingFile = null;
+          showToast(`已保存第 ${savedStreak} 笔，请继续记下一笔`);
+          renderExpenseForm(true);
+        } else {
+          closeModal();
+          showToast(next.isPending ? '已保存为待补填草稿' : '代付记录已保存');
+        }
+      } catch (err) {
+        showToast(`保存失败：${err.message || err}`);
+        btn.disabled = false;
+      }
+    };
+
+    document.getElementById('btnSaveExp').onclick = (ev) => doSaveExpense(false, ev.currentTarget);
+    const btnSaveAndNext = document.getElementById('btnSaveAndNext');
+    if (btnSaveAndNext) {
+      btnSaveAndNext.onclick = (ev) => doSaveExpense(true, ev.currentTarget);
+    }
+
+    if (autoFocusAmount) {
+      const amtInput = document.getElementById('fExpAmount');
+      if (amtInput) amtInput.focus();
+    }
+
+    if (existing) {
+      document.getElementById('btnDeleteExp').onclick = async () => {
+        if (!confirm('确定删除这笔代付记录吗？')) return;
+        await deleteExpense(existing.id);
+        closeModal();
+        showToast('已删除代付记录');
+        await reloadCurrentTrip();
+      };
+    }
+  }
+
+  renderExpenseForm();
+}
+
+function openExportModal() {
+  const { trip, dayRecords, expenses, receipts } = state.bundle;
+  const totals = calcTripTotals(trip, dayRecords, expenses);
+
+  openModal(`
+    <div class="modal-header">
+      <h2>导出给对方的账单 / 备份</h2>
+      <button class="mini-btn" id="btnCloseModal">关闭</button>
+    </div>
+    ${
+      totals.pendingCount > 0
+        ? `<div class="pending-banner" style="margin-bottom: 14px;">⚠️ 当前有 ${totals.pendingCount} 笔“待补填金额”草稿。导出账单时会自动跳过它们（绝不按 0 元计入），建议先补齐后再发给对方。</div>`
+        : ''
+    }
+    <div class="card" style="background: #F8FAFC;">
+      <div style="font-weight: 700; color: var(--navy-dark); margin-bottom: 8px;">1. 手机直接出对账长图（PNG）</div>
+      <div style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; font-size: 13.5px;">
+        <label class="row-inline" style="cursor: pointer;">
+          <input type="radio" name="pngExportMode" value="by-day" checked />
+          <span><strong>按天出图</strong>（每天 1 张：当日用车 + 明细 + 发票）</span>
+        </label>
+        <label class="row-inline" style="cursor: pointer;">
+          <input type="radio" name="pngExportMode" value="merged" />
+          <span>整单合并一张长图（全行程 + 全部凭证）</span>
+        </label>
+        <label class="row-inline" style="cursor: pointer;">
+          <input type="radio" name="pngExportMode" value="paged" />
+          <span>整单与凭证分页导出（总表 + 凭证附页）</span>
+        </label>
+      </div>
+      ${
+        receipts.length > 0
+          ? `<label class="row-inline" style="font-size: 13.5px; margin-bottom: 10px; padding-top: 6px; border-top: 1px dashed var(--border); cursor: pointer;">
+              <input type="checkbox" id="chkIncludeReceipts" checked />
+              <span>附带刷卡 / 发票凭证（共 ${receipts.length} 张）</span>
+            </label>`
+          : `<div style="font-size: 12px; color: var(--muted); margin-bottom: 10px;">当前行程未上传刷卡截图，将直接生成简洁对账单。</div>
+             <input type="checkbox" id="chkIncludeReceipts" class="hidden" />`
+      }
+      <button class="btn btn-primary" id="btnExportPng">生成对账长图预览</button>
+    </div>
+
+    <div class="card" style="background: #F8FAFC;">
+      <div style="font-weight: 700; color: var(--navy-dark); margin-bottom: 6px;">2. 导出电脑 Excel 数据包（.zip）</div>
+      <div style="font-size: 12px; color: var(--muted); margin-bottom: 10px;">
+        内含标准 <code>bill.json</code> + 编号刷卡原图 + 完整备份；传回电脑拖到 <code>一键生成Excel账单.bat</code> 即可自动出三页 Excel。
+      </div>
+      <button class="btn btn-secondary" id="btnExportZip">下载电脑包 (.zip)</button>
+    </div>
+
+    <div class="card" style="background: #F8FAFC;">
+      <div style="font-weight: 700; color: var(--navy-dark); margin-bottom: 6px;">3. 仅导出完整备份（.json）</div>
+      <div style="font-size: 12px; color: var(--muted); margin-bottom: 10px;">无拦截，完整保留所有待补填草稿，用于换机或防清理浏览器缓存。</div>
+      <button class="btn btn-secondary" id="btnExportBackup">下载备份 (.json)</button>
+    </div>
+  `);
+
+  document.getElementById('btnCloseModal').onclick = closeModal;
+
+  document.getElementById('btnExportPng').onclick = async () => {
+    if (totals.pendingCount > 0 && !confirm(`仍有 ${totals.pendingCount} 笔待补填截图未填金额。是否跳过它们继续生成对账长图？`)) {
+      return;
+    }
+    const includeReceipts = document.getElementById('chkIncludeReceipts').checked;
+    const mode = document.querySelector('input[name="pngExportMode"]:checked')?.value || 'by-day';
+    showToast('正在生成高清对账图…');
+    try {
+      let pages;
+      if (mode === 'by-day') {
+        pages = await renderAllDaysToBlobs(trip, dayRecords, expenses, receipts, { includeReceipts });
+        openPngPreviewModal(pages, `按天对账图（共 ${pages.length} 张）`);
+      } else {
+        pages = await renderBillPagesToBlobs(trip, dayRecords, expenses, receipts, {
+          includeReceipts,
+          mergeReceipts: mode === 'merged',
+        });
+        openPngPreviewModal(pages);
+      }
+    } catch (err) {
+      showToast(`生成失败：${err.message}`);
+    }
+  };
+
+  document.getElementById('btnExportZip').onclick = async () => {
+    if (totals.pendingCount > 0 && !confirm(`仍有 ${totals.pendingCount} 笔待补填截图。导出电脑包时 bill.json 会跳过它们并附警示，确认导出？`)) {
+      return;
+    }
+    showToast('正在打包 .zip…');
+    const exported = buildBillExport(trip, dayRecords, expenses, receipts);
+    const entries = [
+      { name: 'bill.json', data: JSON.stringify(exported.billJson, null, 2) },
+      { name: 'trip_backup.json', data: buildBackupJson(trip, dayRecords, expenses, receipts) },
+    ];
+    for (const rf of exported.receiptFiles) {
+      if (rf.receipt?.blob) {
+        const buf = new Uint8Array(await rf.receipt.blob.arrayBuffer());
+        entries.push({ name: rf.filename, data: buf });
+      }
+    }
+    const zipBlob = createZipBlob(entries);
+    const safeTitle = (trip.title || 'bill').replace(/[\\/:*?"<>|]/g, '_');
+    triggerDownload(zipBlob, `${safeTitle}_bill_pack.zip`);
+    showToast('电脑包 .zip 已开始下载');
+  };
+
+  document.getElementById('btnExportBackup').onclick = async () => {
+    showToast('正在打包完整备份（含刷卡原图）…');
+    try {
+      const receiptsWithData = [];
+      for (const r of receipts) {
+        const dataUrl = r.blob ? await blobToDataUrl(r.blob) : null;
+        receiptsWithData.push({ ...r, dataUrl });
+      }
+      const text = buildBackupJson(trip, dayRecords, expenses, receiptsWithData);
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      const safeTitle = (trip.title || 'trip').replace(/[\\/:*?"<>|]/g, '_');
+      triggerDownload(blob, `${safeTitle}_backup.json`);
+      showToast('完整备份 .json 已下载（含全部截图）');
+    } catch (err) {
+      showToast(`备份失败：${err.message || err}`);
+    }
+  };
+}
+
+function openPngPreviewModal(pages, customTitle = null) {
+  const urls = pages.map((p) => URL.createObjectURL(p.blob));
+  const heading = customTitle || `对账长图预览（共 ${pages.length} 张）`;
+  openModal(`
+    <div class="modal-header">
+      <h2>${escapeHtml(heading)}</h2>
+      <button class="mini-btn" id="btnClosePreview">关闭</button>
+    </div>
+    <div style="font-size: 12px; color: var(--muted); margin-bottom: 10px;">
+      可直接点下方按钮保存图片，或长按图片保存到手机相册发微信。
+    </div>
+    ${pages
+      .map(
+        (p, idx) => `
+      <div style="margin-bottom: 14px;">
+        <img class="preview-img" src="${urls[idx]}" alt="${escapeHtml(p.filename)}" />
+        <button class="btn btn-secondary" data-dl-page="${idx}">${
+          p.date ? `保存 ${escapeHtml(p.date)} 当日图` : `保存第 ${p.pageIndex} 张`
+        } (${escapeHtml(p.filename)})</button>
+      </div>
+    `
+      )
+      .join('')}
+  `);
+
+  const cleanup = () => {
+    urls.forEach((u) => URL.revokeObjectURL(u));
+    closeModal();
+  };
+  document.getElementById('btnClosePreview').onclick = cleanup;
+  modalSheet.querySelectorAll('[data-dl-page]').forEach((btn) => {
+    btn.onclick = () => {
+      const p = pages[Number(btn.dataset.dlPage)];
+      triggerDownload(p.blob, p.filename);
+      showToast(`已保存 ${p.filename}`);
+    };
+  });
+}
+
+// ============================================================================
+// GLOBAL EVENTS & BOOTSTRAP
+// ============================================================================
+
+bottomBar.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn || !state.bundle) return;
+  const act = btn.dataset.action;
+  if (act === 'open-expense') openExpenseModal();
+  else if (act === 'quick-placeholder') placeholderFileInput.click();
+  else if (act === 'open-day') openDayModal();
+  else if (act === 'open-export') openExportModal();
+});
+
+placeholderFileInput.addEventListener('change', async (e) => {
+  const files = [...(e.target.files || [])];
+  e.target.value = '';
+  if (files.length === 0 || !state.bundle) return;
+  const { trip } = state.bundle;
+  const today = todayIsoDate();
+  showToast(`正在压缩并存入 ${files.length} 张刷卡截图…`);
+  let savedCnt = 0;
+  for (const file of files) {
+    try {
+      const comp = await compressReceiptImage(file);
+      const rc = createReceipt({ tripId: trip.id, date: today, title: '待补填截图', ...comp });
+      await saveReceipt(rc);
+      const exp = createExpense({
+        tripId: trip.id,
+        date: today,
+        category: '其他',
+        item: '待补填刷卡凭证',
+        amount: null,
+        receiptId: rc.id,
+        isPending: true,
+      });
+      await saveExpense(exp);
+      savedCnt += 1;
+    } catch (err) {
+      showToast(`部分截图处理失败：${err.message || err}`);
+    }
+  }
+  if (savedCnt > 0) {
+    showToast(`已存入 ${savedCnt} 张待补填截图`);
+    await reloadCurrentTrip();
+  }
+});
+
+backupImportInput.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = parseBackupJson(text);
+    const restoredReceipts = (parsed.receiptsMeta || [])
+      .filter((r) => r.dataUrl)
+      .map((r) =>
+        createReceipt({
+          id: r.id,
+          tripId: r.tripId || parsed.trip.id,
+          date: r.date,
+          title: r.title,
+          blob: dataUrlToBlob(r.dataUrl),
+          thumbDataUrl: r.thumbDataUrl || r.dataUrl,
+          width: r.width || 0,
+          height: r.height || 0,
+          createdAt: r.createdAt || new Date().toISOString(),
+        })
+      );
+    const tripId = await importTripBundle({
+      trip: parsed.trip,
+      dayRecords: parsed.dayRecords,
+      expenses: parsed.expenses,
+      receipts: restoredReceipts,
+    });
+    showToast(`已导入行程「${parsed.trip.title}」（含 ${restoredReceipts.length} 张凭证）`);
+    await openTrip(tripId);
+  } catch (err) {
+    showToast(`导入失败：${err.message}`);
+  }
+});
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
+refreshTrips();
