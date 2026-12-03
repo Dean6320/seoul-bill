@@ -420,7 +420,10 @@ body {
 }
 
 .input, .select, .textarea {
+  display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 10px 12px;
   border: 1px solid #CBD5E1;
   border-radius: 10px;
@@ -430,16 +433,38 @@ body {
   color: var(--text);
 }
 
+.input, .select {
+  min-height: 44px;
+}
+
+input[type="date"].input {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 44px;
+  line-height: 22px;
+  text-align: left;
+  overflow: hidden;
+}
+
+input[type="date"].input::-webkit-date-and-time-value {
+  text-align: left;
+  min-height: 22px;
+}
+
 .input:focus, .select:focus, .textarea:focus {
   outline: none;
   border-color: var(--navy);
-  box-shadow: 0 0 0 3px rgba(31, 78, 121, 0.12);
+  box-shadow: 0 0 0 3px rgba(38, 35, 31, 0.12);
 }
 
 .row-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
+}
+
+.row-2 > * {
+  min-width: 0;
 }
 
 .row-inline {
