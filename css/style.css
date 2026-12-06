@@ -994,6 +994,22 @@ input[type="file"]::file-selector-button:hover {
   line-height: 1.55;
 }
 
+.brand-signoff {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 14px 4px 6px;
+  pointer-events: none;
+}
+
+.brand-signoff svg {
+  width: 82px;
+  height: 29px;
+  color: var(--text);
+  opacity: 0.42;
+  display: block;
+}
+
 /* Toast */
 .toast {
   position: fixed;
