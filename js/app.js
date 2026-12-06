@@ -189,9 +189,9 @@ function renderTripsView() {
     mainContent.innerHTML = `
       ${filterBar}
       <div class="card empty-state">
-        <div style="font-size: 36px; margin-bottom: 8px;">🧾</div>
-        <div style="font-weight: 700; color: var(--navy-dark); margin-bottom: 6px;">还没有行程账本</div>
-        <div style="font-size: 13px; margin-bottom: 16px;">按每次出行或客户建一个账本，出门离线随手记用车、停车和代付截图</div>
+        <div class="empty-icon">🧾</div>
+        <div class="empty-title">还没有行程账本</div>
+        <div class="empty-desc">按每次出行或客户建一个账本，出门离线随手记用车、停车和代付截图</div>
         <button class="btn btn-primary" id="btnEmptyNewTrip">＋ 新建第一个行程</button>
       </div>
     `;
@@ -286,9 +286,9 @@ function renderTripDetailView() {
     sortedDates.length === 0
       ? `
       <div class="card empty-state">
-        <div style="font-size: 32px; margin-bottom: 6px;">🚗</div>
-        <div style="font-weight: 600; color: var(--navy-dark);">行程还是空的</div>
-        <div style="font-size: 13px; margin-top: 4px;">点底部按钮随时记代付、先传刷卡截图，或添加每日用车与停车费</div>
+        <div class="empty-icon">🚗</div>
+        <div class="empty-title">行程还是空的</div>
+        <div class="empty-desc" style="margin-bottom: 0;">点底部按钮随时记代付、先传刷卡截图，或添加每日用车与停车费</div>
       </div>
     `
       : sortedDates
@@ -326,8 +326,8 @@ function renderTripDetailView() {
                     <div class="day-row-head">
                       <div>
                         <span class="badge">${escapeHtml(d.driver || trip.defaultDriver || '主车')}</span>
-                        <span class="badge" style="background: #F1F5F9; color: var(--muted); margin-left: 4px;">${escapeHtml(rowVehicle.shortName)}</span>
-                        <span style="font-size: 13px; color: var(--muted); margin-left: 6px;">小计 <strong style="color: var(--navy-dark);">${formatMan(stat.total)}万</strong></span>
+                        <span class="badge badge-subtle">${escapeHtml(rowVehicle.shortName)}</span>
+                        <span class="day-subtotal">小计 <strong>${formatMan(stat.total)}万</strong></span>
                       </div>
                       <div class="row-inline">
                         <button class="mini-btn" data-add-exp-day="${escapeHtml(d.id)}" data-add-exp-date="${escapeHtml(dateStr)}">＋代付</button>
@@ -335,7 +335,7 @@ function renderTripDetailView() {
                       </div>
                     </div>
                     ${chips.length > 0 ? `<div class="chips-row">${chips.map((c) => `<span class="fee-chip">${c}</span>`).join('')}</div>` : ''}
-                    ${d.note ? `<div style="font-size: 12px; color: var(--muted); margin-top: 6px;">备注：${escapeHtml(d.note)}</div>` : ''}
+                    ${d.note ? `<div class="day-note">备注：${escapeHtml(d.note)}</div>` : ''}
                     ${renderExpenseItemsHtml(rowExps, receiptMap)}
                   </div>
                 `;
@@ -378,7 +378,7 @@ function renderTripDetailView() {
       </div>
       <div class="kpi-box">
         <div class="kpi-label">${kpi4.label}</div>
-        <div class="kpi-value ${kpi4.cls}" style="font-size: ${kpi4.value.length > 9 ? '16px' : '20px'};">${kpi4.value}</div>
+        <div class="kpi-value ${kpi4.cls}${kpi4.value.length > 9 ? ' compact' : ''}">${kpi4.value}</div>
       </div>
     </div>
     ${pendingHtml}
@@ -667,7 +667,7 @@ function openDayModal(existing = null, defaultDate = null) {
           ${timeRangeText ? '<button type="button" class="mini-btn" id="btnClearTime" style="padding: 10px 10px;">清空</button>' : ''}
         </div>
       </div>
-      <div id="otHintBox" style="font-size: 12px; color: var(--navy); margin: -4px 0 10px;">
+      <div id="otHintBox" class="ot-hint">
         ${
           otHint
             ? `已识别 ${parsedTime.startTime}-${parsedTime.endTime}（共 ${otHint.hours} 小时）${otHint.overtimeHours > 0 ? `，超出 ${otHint.overtimeHours} 小时（按${activeVeh.shortName}建议超时费 ${formatMan(otHint.suggestedFee)}万） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>` : '（未超时）'}`
@@ -683,7 +683,7 @@ function openDayModal(existing = null, defaultDate = null) {
             ${[9, 12, 25, 30]
               .map(
                 (v) =>
-                  `<button type="button" class="mini-btn" data-quick-ap="${v}" style="${activeRates.airport === v ? 'border-color: var(--navy); background: var(--navy-soft);' : ''}">+${v}万</button>`
+                  `<button type="button" class="mini-btn ${activeRates.airport === v ? 'active' : ''}" data-quick-ap="${v}">+${v}万</button>`
               )
               .join('')}
           </div>
@@ -695,7 +695,7 @@ function openDayModal(existing = null, defaultDate = null) {
             ${[30, 35, 60, 80]
               .map(
                 (v) =>
-                  `<button type="button" class="mini-btn" data-quick-ch="${v}" style="${activeRates.charter === v ? 'border-color: var(--navy); background: var(--navy-soft);' : ''}">+${v}万</button>`
+                  `<button type="button" class="mini-btn ${activeRates.charter === v ? 'active' : ''}" data-quick-ch="${v}">+${v}万</button>`
               )
               .join('')}
           </div>
@@ -709,12 +709,12 @@ function openDayModal(existing = null, defaultDate = null) {
 
       <div class="form-group">
         <label>停车费明细（唯一入口，合计 ${formatMan(sumParking(parkingItems))} 万）</label>
-        <div id="parkingList" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px;">
+        <div id="parkingList" class="parking-list">
           ${parkingItems
             .map(
               (p, i) => `
-            <div class="row-inline" style="background: #F8FAFC; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border);">
-              <span style="flex: 1; font-size: 13px;"><strong>${formatMan(p.amount)}万</strong> · ${escapeHtml(p.method)}${p.note ? ` (${escapeHtml(p.note)})` : ''}${p.receiptId ? ' 📎' : ''}</span>
+            <div class="row-inline parking-row">
+              <span class="parking-row-text"><strong>${formatMan(p.amount)}万</strong> · ${escapeHtml(p.method)}${p.note ? ` (${escapeHtml(p.note)})` : ''}${p.receiptId ? ' 📎' : ''}</span>
               <button type="button" class="mini-btn danger" data-del-park="${i}">删</button>
             </div>
           `
@@ -949,14 +949,14 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
 
       <div class="form-group">
         <label>金额 <button type="button" class="mini-btn" id="btnToggleUnit">${unitMode === 'man' ? '当前：万韩元（点此切 원）' : '当前：韩元 원（点此切 万）'}</button></label>
-        <input class="input" type="number" step="any" inputmode="decimal" id="fExpAmount" value="${
+        <input class="input amount-input" type="number" step="any" inputmode="decimal" id="fExpAmount" value="${
           exp.amount !== null && exp.amount !== undefined
             ? unitMode === 'man'
               ? exp.amount
               : manToKrw(exp.amount)
             : ''
-        }" placeholder="${unitMode === 'man' ? '输入万韩元，如 4.8 或 33.4' : '输入韩元，如 35000'}" style="font-size: 20px; font-weight: 700;" />
-        <div id="amountHint" style="font-size: 12px; color: var(--muted); margin-top: 4px;">
+        }" placeholder="${unitMode === 'man' ? '输入万韩元，如 4.8 或 33.4' : '输入韩元，如 35000'}" />
+        <div id="amountHint" class="amount-hint">
           ${exp.amount ? `约 ${formatMan(exp.amount)} 万韩元（${formatKrw(manToKrw(exp.amount))}）` : '留空则保存为「待补填金额」草稿'}
         </div>
       </div>
@@ -1014,25 +1014,25 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
         </div>
       </div>
 
-      <details class="form-group" ${(pendingFile || currentReceipt) ? 'open' : ''} style="background: #F8FAFC; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;">
-        <summary style="font-size: 13px; font-weight: 600; color: var(--navy); cursor: pointer;">
+      <details class="form-group receipt-details" ${(pendingFile || currentReceipt) ? 'open' : ''}>
+        <summary class="receipt-summary">
           📎 附刷卡记录截图（选填${pendingFile ? ` · 已选 ${escapeHtml(pendingFile.name)}` : currentReceipt ? ' · 已关联 1 张' : '，不传可直接保存'}）
         </summary>
         <div style="margin-top: 10px;">
           ${pendingFile ? `<div class="badge" style="margin-bottom: 6px;">已选新图：${escapeHtml(pendingFile.name)}</div>` : ''}
-          ${!pendingFile && currentReceipt?.thumbDataUrl ? `<img src="${currentReceipt.thumbDataUrl}" style="width: 110px; border-radius: 8px; border: 1px solid var(--border); display: block; margin-bottom: 6px;" />` : ''}
+          ${!pendingFile && currentReceipt?.thumbDataUrl ? `<img class="receipt-preview-thumb" src="${currentReceipt.thumbDataUrl}" />` : ''}
           <input type="file" id="fExpFile" accept="image/*" style="font-size: 13px;" />
           ${
             recentReceipts.length > 0
               ? `
-            <div style="font-size: 12px; color: var(--muted); margin-top: 8px;">或点击关联本行程最近截图（一图多笔）：</div>
+            <div class="receipt-picker-hint">或点击关联本行程最近截图（一图多笔）：</div>
             <div class="receipt-picker-grid">
               ${recentReceipts
                 .map(
                   (r) => `
                 <div class="receipt-pick-item ${!pendingFile && selectedReceiptId === r.id ? 'selected' : ''}" data-pick-rc="${escapeHtml(r.id)}">
                   <img src="${r.thumbDataUrl}" alt="截图" />
-                  <div style="font-size: 10px; padding: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(r.title || r.date.slice(5))}</div>
+                  <div class="receipt-pick-label">${escapeHtml(r.title || r.date.slice(5))}</div>
                 </div>
               `
                 )
@@ -1216,45 +1216,45 @@ function openExportModal() {
         ? `<div class="pending-banner" style="margin-bottom: 14px;">⚠️ 当前有 ${totals.pendingCount} 笔“待补填金额”草稿。导出账单时会自动跳过它们（绝不按 0 元计入），建议先补齐后再发给对方。</div>`
         : ''
     }
-    <div class="card" style="background: #F8FAFC;">
-      <div style="font-weight: 700; color: var(--navy-dark); margin-bottom: 8px;">1. 手机直接出对账长图（PNG）</div>
-      <div style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; font-size: 13.5px;">
-        <label class="row-inline" style="cursor: pointer;">
+    <div class="card export-card">
+      <div class="export-card-title">1. 手机直接出对账长图（PNG）</div>
+      <div class="export-options">
+        <label class="row-inline export-option">
           <input type="radio" name="pngExportMode" value="by-day" checked />
           <span><strong>按天出图</strong>（每天 1 张：当日用车 + 明细 + 发票）</span>
         </label>
-        <label class="row-inline" style="cursor: pointer;">
+        <label class="row-inline export-option">
           <input type="radio" name="pngExportMode" value="merged" />
           <span>整单合并一张长图（全行程 + 全部凭证）</span>
         </label>
-        <label class="row-inline" style="cursor: pointer;">
+        <label class="row-inline export-option">
           <input type="radio" name="pngExportMode" value="paged" />
           <span>整单与凭证分页导出（总表 + 凭证附页）</span>
         </label>
       </div>
       ${
         receipts.length > 0
-          ? `<label class="row-inline" style="font-size: 13.5px; margin-bottom: 10px; padding-top: 6px; border-top: 1px dashed var(--border); cursor: pointer;">
+          ? `<label class="row-inline export-check-row">
               <input type="checkbox" id="chkIncludeReceipts" checked />
               <span>附带刷卡 / 发票凭证（共 ${receipts.length} 张）</span>
             </label>`
-          : `<div style="font-size: 12px; color: var(--muted); margin-bottom: 10px;">当前行程未上传刷卡截图，将直接生成简洁对账单。</div>
+          : `<div class="export-card-desc">当前行程未上传刷卡截图，将直接生成简洁对账单。</div>
              <input type="checkbox" id="chkIncludeReceipts" class="hidden" />`
       }
       <button class="btn btn-primary" id="btnExportPng">生成对账长图预览</button>
     </div>
 
-    <div class="card" style="background: #F8FAFC;">
-      <div style="font-weight: 700; color: var(--navy-dark); margin-bottom: 6px;">2. 导出电脑 Excel 数据包（.zip）</div>
-      <div style="font-size: 12px; color: var(--muted); margin-bottom: 10px;">
-        内含标准 <code>bill.json</code> + 编号刷卡原图 + 完整备份；传回电脑拖到 <code>一键生成Excel账单.bat</code> 即可自动出三页 Excel。
+    <div class="card export-card">
+      <div class="export-card-title">2. 导出电脑 Excel 数据包（.zip）</div>
+      <div class="export-card-desc">
+        内含标准 <code class="code-chip">bill.json</code> + 编号刷卡原图 + 完整备份；传回电脑拖到 <code class="code-chip">一键生成Excel账单.bat</code> 即可自动出三页 Excel。
       </div>
       <button class="btn btn-secondary" id="btnExportZip">下载电脑包 (.zip)</button>
     </div>
 
-    <div class="card" style="background: #F8FAFC;">
-      <div style="font-weight: 700; color: var(--navy-dark); margin-bottom: 6px;">3. 仅导出完整备份（.json）</div>
-      <div style="font-size: 12px; color: var(--muted); margin-bottom: 10px;">无拦截，完整保留所有待补填草稿，用于换机或防清理浏览器缓存。</div>
+    <div class="card export-card">
+      <div class="export-card-title">3. 仅导出完整备份（.json）</div>
+      <div class="export-card-desc">无拦截，完整保留所有待补填草稿，用于换机或防清理浏览器缓存。</div>
       <button class="btn btn-secondary" id="btnExportBackup">下载备份 (.json)</button>
     </div>
   `);
