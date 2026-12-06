@@ -157,6 +157,18 @@ function drawTruncatedText(ctx, text, x, y, maxWidth, align = 'left') {
   ctx.fillText(`${out}…`, x, y);
 }
 
+function drawFitText(ctx, text, x, y, maxWidth, weight, maxSize, minSize, align = 'left') {
+  const str = String(text ?? '');
+  let size = maxSize;
+  while (size > minSize) {
+    ctx.font = `${weight} ${size}px ${FONT_FAMILY}`;
+    if (ctx.measureText(str).width <= maxWidth) break;
+    size -= 0.5;
+  }
+  ctx.font = `${weight} ${size}px ${FONT_FAMILY}`;
+  drawTruncatedText(ctx, str, x, y, maxWidth, align);
+}
+
 function loadBlobAsImage(blob) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob);
@@ -196,8 +208,17 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
   ctx.font = `700 40px ${FONT_FAMILY}`;
   drawTruncatedText(ctx, headerTitle || `${billJson.title} 费用对账单`, pad, 88, innerW);
   ctx.fillStyle = COLORS.muted;
-  ctx.font = `400 17px ${FONT_FAMILY}`;
-  drawTruncatedText(ctx, billJson.subtitle || '包车 5小时以上按1天（8小时）算  |  单位：万韩元', pad, 126, innerW);
+  drawFitText(
+    ctx,
+    billJson.subtitle || '包车 5小时以上按1天（8小时）算 | 单位：万韩元',
+    pad,
+    126,
+    innerW,
+    400,
+    17,
+    13,
+    'left'
+  );
   ctx.fillStyle = COLORS.navy;
   ctx.fillRect(pad, 145, innerW, 3);
 
@@ -221,13 +242,12 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
 
   kpis.forEach((k, idx) => {
     const cx = pad + idx * (cardW + cardGap);
-    drawRoundedRect(ctx, cx, y, cardW, 108, 14, k.highlight ? COLORS.accentBg : '#F8FAFC', COLORS.border);
+    drawRoundedRect(ctx, cx, y, cardW, 96, 14, k.highlight ? COLORS.accentBg : '#F8FAFC', COLORS.border);
     ctx.fillStyle = COLORS.muted;
-    ctx.font = `500 18px ${FONT_FAMILY}`;
-    drawTruncatedText(ctx, k.label, cx + 16, y + 36, cardW - 32);
+    ctx.font = `500 17px ${FONT_FAMILY}`;
+    drawTruncatedText(ctx, k.label, cx + 16, y + 32, cardW - 32);
     ctx.fillStyle = k.color;
-    ctx.font = `700 30px ${FONT_FAMILY}`;
-    drawTruncatedText(ctx, k.value, cx + 16, y + 84, cardW - 32);
+    drawFitText(ctx, k.value, cx + 16, y + 76, cardW - 32, 700, 29, 20, 'left');
   });
   y += 136;
 
@@ -239,26 +259,25 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
   y += 18;
 
   const cols = [
-    { label: '日期/司机', w: 132, align: 'left' },
-    { label: '时间', w: 136, align: 'left' },
-    { label: '接送', w: 64, align: 'right' },
-    { label: '包车', w: 64, align: 'right' },
-    { label: '超时(h)', w: 74, align: 'right' },
-    { label: '超时费', w: 72, align: 'right' },
-    { label: '停车', w: 66, align: 'right' },
-    { label: '代付', w: 82, align: 'right' },
+    { label: '日期/司机', w: 126, align: 'left' },
+    { label: '时间', w: 132, align: 'left' },
+    { label: '接送机', w: 76, align: 'right' },
+    { label: '包车', w: 62, align: 'right' },
+    { label: '超时(h)', w: 84, align: 'right' },
+    { label: '超时费', w: 76, align: 'right' },
+    { label: '停车费', w: 76, align: 'right' },
+    { label: '代付', w: 74, align: 'right' },
     { label: '当日合计', w: 96, align: 'right' },
-    { label: '摘要', w: innerW - (132 + 136 + 64 + 64 + 74 + 72 + 66 + 82 + 96), align: 'left' },
+    { label: '摘要', w: innerW - (126 + 132 + 76 + 62 + 84 + 76 + 76 + 74 + 96), align: 'left' },
   ];
 
   ctx.fillStyle = COLORS.navy;
   ctx.fillRect(pad, y, innerW, 44);
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = `600 18px ${FONT_FAMILY}`;
   let cx = pad;
   for (const col of cols) {
-    const tx = col.align === 'right' ? cx + col.w - 8 : cx + 8;
-    drawTruncatedText(ctx, col.label, tx, y + 29, col.w - 16, col.align);
+    const tx = col.align === 'right' ? cx + col.w - 6 : cx + 6;
+    drawFitText(ctx, col.label, tx, y + 29, col.w - 12, 600, 17.5, 14, col.align);
     cx += col.w;
   }
   y += 44;
@@ -299,9 +318,14 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
     cells.forEach((val, ci) => {
       const col = cols[ci];
       ctx.fillStyle = ci === 8 ? COLORS.navyDark : COLORS.text;
-      ctx.font = `${ci === 8 ? '700' : '400'} 18px ${FONT_FAMILY}`;
-      const tx = col.align === 'right' ? cx + col.w - 8 : cx + 8;
-      drawTruncatedText(ctx, val, tx, y + 39, col.w - 16, col.align);
+      const weight = ci === 8 ? 700 : 400;
+      const tx = col.align === 'right' ? cx + col.w - 6 : cx + 6;
+      if (ci >= 2 && ci <= 8) {
+        drawFitText(ctx, val, tx, y + 39, col.w - 12, weight, 18, 13, col.align);
+      } else {
+        ctx.font = `${weight} 18px ${FONT_FAMILY}`;
+        drawTruncatedText(ctx, val, tx, y + 39, col.w - 12, col.align);
+      }
       cx += col.w;
     });
     y += rowH;

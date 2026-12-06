@@ -241,8 +241,8 @@ export function buildBillExport(trip, dayRecords = [], expenses = [], receipts =
       .replace(/^\.+|\.+$/g, '')
       .slice(0, 31) || '账单';
   const preset = trip?.vehicleType ? getVehiclePreset(trip.vehicleType) : null;
-  const vehiclePrefix = preset ? `车型：${preset.name}  |  ` : '';
-  const subtitle = `${vehiclePrefix}计价标准：接送机 ${formatMan(rates.airport)}万/次 · 包车 ${formatMan(rates.charter)}万/天（含${rates.baseHours}小时，5小时以上按1天算） · 超时 ${formatMan(rates.overtimePerHour)}万/小时  |  单位：万韩元`;
+  const vehiclePrefix = preset ? `车型：${preset.name} | ` : '';
+  const subtitle = `${vehiclePrefix}接送机 ${formatMan(rates.airport)}万/次 · 包车 ${formatMan(rates.charter)}万/天（含${rates.baseHours}小时，5小时以上按1天算） · 超时 ${formatMan(rates.overtimePerHour)}万/小时 | 单位：万韩元`;
 
   const warnings = [];
   if (pendingCount > 0) {
