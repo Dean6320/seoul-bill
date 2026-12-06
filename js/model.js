@@ -94,6 +94,7 @@ export function createDayRecord({
   airport = null,
   charter = null,
   overtime = null,
+  overtimeHours = null,
   parkingItems = [],
   driver = '',
   note = '',
@@ -109,6 +110,8 @@ export function createDayRecord({
     airport: airport === null || airport === '' || airport === undefined ? null : Number(airport),
     charter: charter === null || charter === '' || charter === undefined ? null : Number(charter),
     overtime: overtime === null || overtime === '' || overtime === undefined ? null : Number(overtime),
+    overtimeHours:
+      overtimeHours === null || overtimeHours === '' || overtimeHours === undefined ? null : Number(overtimeHours),
     parkingItems: Array.isArray(parkingItems)
       ? parkingItems.map((p) => ({
           id: p.id || generateId('park'),

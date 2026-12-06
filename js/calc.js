@@ -110,6 +110,27 @@ export function suggestOvertimeFee(startTime, endTime, rates = DEFAULT_RATES) {
   };
 }
 
+export function resolveOvertimeHours(dayRecord, rates = DEFAULT_RATES) {
+  const explicit = dayRecord?.overtimeHours;
+  if (explicit !== null && explicit !== undefined && explicit !== '' && Number.isFinite(Number(explicit)) && Number(explicit) > 0) {
+    return roundMan(explicit);
+  }
+  const fee = Number(dayRecord?.overtime);
+  if (!Number.isFinite(fee) || fee <= 0) return null;
+  const perHour =
+    Number.isFinite(Number(rates?.overtimePerHour)) && Number(rates.overtimePerHour) > 0
+      ? Number(rates.overtimePerHour)
+      : DEFAULT_RATES.overtimePerHour;
+  const derived = Math.round((fee / perHour) * 100) / 100;
+  return derived > 0 ? derived : null;
+}
+
+export function formatOvertimeHours(hours) {
+  const num = Number(hours);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  return `${formatMan(num)}h`;
+}
+
 export function sumParking(parkingItems) {
   if (!Array.isArray(parkingItems) || parkingItems.length === 0) return 0;
   let total = 0;

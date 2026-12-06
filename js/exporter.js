@@ -4,6 +4,7 @@ import {
   calcTripTotals,
   formatMan,
   isActiveExpense,
+  resolveOvertimeHours,
   roundMan,
   sumParking,
 } from './calc.js';
@@ -143,10 +144,13 @@ export function buildBillExport(trip, dayRecords = [], expenses = [], receipts =
     const summary = formatCompactExcelSummary(rowExps, d.note);
 
     const timeRange = d.startTime && d.endTime ? `${d.startTime}-${d.endTime}` : d.startTime || d.endTime || '';
+    const rowRates = d.vehicleType && d.vehicleType !== trip?.vehicleType ? getVehiclePreset(d.vehicleType) : rates;
+    const overtimeHours = resolveOvertimeHours(d, rowRates);
     const row = {
       date: d.date,
       airport: d.airport !== null && d.airport !== undefined ? roundMan(d.airport) : null,
       charter: d.charter !== null && d.charter !== undefined ? roundMan(d.charter) : null,
+      overtimeHours: overtimeHours || null,
       overtime: d.overtime !== null && d.overtime !== undefined ? roundMan(d.overtime) : null,
       time: timeRange || null,
       parking: parkingTotal > 0 ? parkingTotal : null,
@@ -163,6 +167,7 @@ export function buildBillExport(trip, dayRecords = [], expenses = [], receipts =
       date: dateKey,
       airport: null,
       charter: null,
+      overtimeHours: null,
       overtime: null,
       time: null,
       parking: null,
@@ -180,6 +185,7 @@ export function buildBillExport(trip, dayRecords = [], expenses = [], receipts =
       date: fallbackDate,
       airport: null,
       charter: null,
+      overtimeHours: null,
       overtime: null,
       time: null,
       parking: null,
@@ -236,7 +242,7 @@ export function buildBillExport(trip, dayRecords = [], expenses = [], receipts =
       .slice(0, 31) || '账单';
   const preset = trip?.vehicleType ? getVehiclePreset(trip.vehicleType) : null;
   const vehiclePrefix = preset ? `车型：${preset.name}  |  ` : '';
-  const subtitle = `${vehiclePrefix}计价标准：接送机 ${formatMan(rates.airport)}万/次 · 包车 ${formatMan(rates.charter)}万/天（含${rates.baseHours}小时） · 超时 ${formatMan(rates.overtimePerHour)}万/小时  |  金额单位：万韩元`;
+  const subtitle = `${vehiclePrefix}计价标准：接送机 ${formatMan(rates.airport)}万/次 · 包车 ${formatMan(rates.charter)}万/天（含${rates.baseHours}小时，5小时以上按1天算） · 超时 ${formatMan(rates.overtimePerHour)}万/小时  |  单位：万韩元`;
 
   const warnings = [];
   if (pendingCount > 0) {

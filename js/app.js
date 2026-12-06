@@ -14,10 +14,12 @@ import {
   calcTripTotals,
   formatKrw,
   formatMan,
+  formatOvertimeHours,
   formatTimeRangeInput,
   krwToMan,
   manToKrw,
   parseTimeRange,
+  resolveOvertimeHours,
   roundMan,
   suggestOvertimeFee,
   sumParking,
@@ -323,16 +325,27 @@ function renderTripDetailView() {
                 const parkingSum = sumParking(d.parkingItems);
                 const cashPark = sumParking((d.parkingItems || []).filter((p) => p.method === '现金'));
 
+                const rowVehicle = getVehiclePreset(d.vehicleType || trip.vehicleType);
+                const rowRates =
+                  d.vehicleType && d.vehicleType !== trip.vehicleType
+                    ? rowVehicle
+                    : trip.rates || DEFAULT_RATES;
+                const otHrs = resolveOvertimeHours(d, rowRates);
+
                 const chips = [];
                 if (d.startTime || d.endTime) chips.push(`时间 <strong>${escapeHtml(d.startTime || '?')}-${escapeHtml(d.endTime || '?')}</strong>`);
                 if (d.airport) chips.push(`接送机 <strong>${formatMan(d.airport)}万</strong>`);
                 if (d.charter) chips.push(`包车 <strong>${formatMan(d.charter)}万</strong>`);
-                if (d.overtime) chips.push(`超时 <strong>${formatMan(d.overtime)}万</strong>`);
+                if (d.overtime) {
+                  chips.push(
+                    otHrs
+                      ? `超时 <strong>${formatOvertimeHours(otHrs)} · ${formatMan(d.overtime)}万</strong>`
+                      : `超时 <strong>${formatMan(d.overtime)}万</strong>`
+                  );
+                }
                 if (parkingSum > 0) {
                   chips.push(`停车 <strong>${formatMan(parkingSum)}万</strong>`);
                 }
-
-                const rowVehicle = getVehiclePreset(d.vehicleType || trip.vehicleType);
                 return `
                   <div class="card">
                     <div class="day-row-head">
@@ -683,7 +696,13 @@ function openDayModal(existing = null, defaultDate = null) {
       <div id="otHintBox" class="ot-hint">
         ${
           otHint
-            ? `已识别 ${parsedTime.startTime}-${parsedTime.endTime}（共 ${otHint.hours} 小时）${otHint.overtimeHours > 0 ? `，超出 ${otHint.overtimeHours} 小时（按${activeVeh.shortName}建议超时费 ${formatMan(otHint.suggestedFee)}万） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>` : '（未超时）'}`
+            ? `已识别 ${parsedTime.startTime}-${parsedTime.endTime}（共 ${otHint.hours} 小时）${
+                otHint.overtimeHours > 0
+                  ? `，超出 ${otHint.overtimeHours} 小时（按${activeVeh.shortName}建议超时费 ${formatMan(otHint.suggestedFee)}万） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>`
+                  : otHint.hours > 5
+                    ? '（超过5小时按1天/8小时包车计，未超时）'
+                    : '（未超时；注：包车5小时以上按1天计）'
+              }`
             : timeRangeText
               ? '格式提示：如 14:45-21:15（支持中文冒号和跨午夜）'
               : ''
@@ -703,7 +722,7 @@ function openDayModal(existing = null, defaultDate = null) {
           <input class="input" type="number" step="any" id="fDayAirport" value="${rec.airport ?? ''}" placeholder="9 / 12 / 25 / 30" />
         </div>
         <div class="form-group">
-          <label>包车（万）</label>
+          <label>包车（万 · 5h以上按1天）</label>
           <div class="pill-group" style="margin-bottom: 6px;">
             ${[30, 35, 60, 80]
               .map(
@@ -715,9 +734,21 @@ function openDayModal(existing = null, defaultDate = null) {
           <input class="input" type="number" step="any" id="fDayCharter" value="${rec.charter ?? ''}" placeholder="30 / 35 / 60 / 80" />
         </div>
       </div>
-      <div class="form-group">
-        <label>超时费 / 按小时车费（万）</label>
-        <input class="input" type="number" step="any" id="fDayOvertime" value="${rec.overtime ?? ''}" placeholder="如 8、12、16" />
+      <div class="row-2">
+        <div class="form-group">
+          <label>超时小时 (h)</label>
+          <input class="input" type="number" step="any" inputmode="decimal" id="fDayOvertimeHours" value="${
+            rec.overtimeHours !== null && rec.overtimeHours !== undefined
+              ? rec.overtimeHours
+              : rec.overtime
+                ? resolveOvertimeHours(rec, activeRates) ?? ''
+                : ''
+          }" placeholder="如 2" />
+        </div>
+        <div class="form-group">
+          <label>超时费（万）</label>
+          <input class="input" type="number" step="any" inputmode="decimal" id="fDayOvertime" value="${rec.overtime ?? ''}" placeholder="如 8、12、16" />
+        </div>
       </div>
 
       <div class="form-group">
@@ -767,9 +798,11 @@ function openDayModal(existing = null, defaultDate = null) {
       rec.endTime = pt.endTime;
       const ap = document.getElementById('fDayAirport').value.trim();
       const ch = document.getElementById('fDayCharter').value.trim();
+      const oth = document.getElementById('fDayOvertimeHours').value.trim();
       const ot = document.getElementById('fDayOvertime').value.trim();
       rec.airport = ap === '' ? null : Number(ap);
       rec.charter = ch === '' ? null : Number(ch);
+      rec.overtimeHours = oth === '' ? null : Number(oth);
       rec.overtime = ot === '' ? null : Number(ot);
       rec.note = document.getElementById('fDayNote').value.trim();
     };
@@ -798,10 +831,46 @@ function openDayModal(existing = null, defaultDate = null) {
         renderDayForm();
       };
     });
+    const otHoursInput = document.getElementById('fDayOvertimeHours');
+    const otFeeInput = document.getElementById('fDayOvertime');
+    otHoursInput.oninput = () => {
+      const raw = otHoursInput.value.trim();
+      if (raw === '') {
+        rec.overtimeHours = null;
+        rec.overtime = null;
+        otFeeInput.value = '';
+        return;
+      }
+      const hrs = Number(raw);
+      if (Number.isFinite(hrs) && hrs > 0) {
+        const fee = roundMan(hrs * activeRates.overtimePerHour);
+        rec.overtimeHours = roundMan(hrs);
+        rec.overtime = fee;
+        otFeeInput.value = fee;
+      }
+    };
+    otFeeInput.oninput = () => {
+      const raw = otFeeInput.value.trim();
+      if (raw === '') {
+        rec.overtime = null;
+        rec.overtimeHours = null;
+        otHoursInput.value = '';
+        return;
+      }
+      const fee = Number(raw);
+      if (Number.isFinite(fee) && fee > 0) {
+        const hrs = Math.round((fee / activeRates.overtimePerHour) * 100) / 100;
+        rec.overtime = roundMan(fee);
+        rec.overtimeHours = hrs;
+        otHoursInput.value = hrs;
+      }
+    };
+
     const btnApplyOt = document.getElementById('btnApplyOt');
     if (btnApplyOt && otHint) {
       btnApplyOt.onclick = () => {
         syncDraftFromInputs();
+        rec.overtimeHours = otHint.overtimeHours;
         rec.overtime = otHint.suggestedFee;
         renderDayForm();
       };
@@ -833,12 +902,15 @@ function openDayModal(existing = null, defaultDate = null) {
           hintBox.innerHTML = `已识别 ${pt.startTime}-${pt.endTime}（共 ${liveOt.hours} 小时）${
             liveOt.overtimeHours > 0
               ? `，超出 ${liveOt.overtimeHours} 小时（建议超时费 ${formatMan(liveOt.suggestedFee)}万） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>`
-              : '（未超时）'
+              : liveOt.hours > 5
+                ? '（超过5小时按1天/8小时包车计，未超时）'
+                : '（未超时；注：包车5小时以上按1天计）'
           }`;
           const applyBtn = document.getElementById('btnApplyOt');
           if (applyBtn) {
             applyBtn.onclick = () => {
               syncDraftFromInputs();
+              rec.overtimeHours = liveOt.overtimeHours;
               rec.overtime = liveOt.suggestedFee;
               renderDayForm();
             };

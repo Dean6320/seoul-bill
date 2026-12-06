@@ -1,4 +1,4 @@
-import { calcTripTotals, formatKrw, formatMan } from './calc.js';
+import { calcTripTotals, formatKrw, formatMan, formatOvertimeHours } from './calc.js';
 import { buildBillExport } from './exporter.js';
 
 export const CANVAS_WIDTH = 1080;
@@ -196,8 +196,8 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
   ctx.font = `700 40px ${FONT_FAMILY}`;
   drawTruncatedText(ctx, headerTitle || `${billJson.title} 费用对账单`, pad, 88, innerW);
   ctx.fillStyle = COLORS.muted;
-  ctx.font = `400 19px ${FONT_FAMILY}`;
-  drawTruncatedText(ctx, billJson.subtitle || '金额单位：万韩元', pad, 126, innerW);
+  ctx.font = `400 17px ${FONT_FAMILY}`;
+  drawTruncatedText(ctx, billJson.subtitle || '包车 5小时以上按1天（8小时）算  |  单位：万韩元', pad, 126, innerW);
   ctx.fillStyle = COLORS.navy;
   ctx.fillRect(pad, 145, innerW, 3);
 
@@ -239,15 +239,16 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
   y += 18;
 
   const cols = [
-    { label: '日期/司机', w: 145, align: 'left' },
-    { label: '时间', w: 150, align: 'left' },
-    { label: '接送', w: 72, align: 'right' },
-    { label: '包车', w: 72, align: 'right' },
-    { label: '超时', w: 72, align: 'right' },
-    { label: '停车', w: 78, align: 'right' },
-    { label: '代付', w: 96, align: 'right' },
-    { label: '当日合计', w: 112, align: 'right' },
-    { label: '摘要', w: innerW - (145 + 150 + 72 + 72 + 72 + 78 + 96 + 112), align: 'left' },
+    { label: '日期/司机', w: 132, align: 'left' },
+    { label: '时间', w: 136, align: 'left' },
+    { label: '接送', w: 64, align: 'right' },
+    { label: '包车', w: 64, align: 'right' },
+    { label: '超时(h)', w: 74, align: 'right' },
+    { label: '超时费', w: 72, align: 'right' },
+    { label: '停车', w: 66, align: 'right' },
+    { label: '代付', w: 82, align: 'right' },
+    { label: '当日合计', w: 96, align: 'right' },
+    { label: '摘要', w: innerW - (132 + 136 + 64 + 64 + 74 + 72 + 66 + 82 + 96), align: 'left' },
   ];
 
   ctx.fillStyle = COLORS.navy;
@@ -286,6 +287,7 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
       r.time || '-',
       r.airport ? formatMan(r.airport) : '-',
       r.charter ? formatMan(r.charter) : '-',
+      r.overtimeHours ? formatOvertimeHours(r.overtimeHours) : '-',
       r.overtime ? formatMan(r.overtime) : '-',
       r.parking ? formatMan(r.parking) : '-',
       r.reimburse ? formatMan(r.reimburse) : '-',
@@ -296,8 +298,8 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
     cx = pad;
     cells.forEach((val, ci) => {
       const col = cols[ci];
-      ctx.fillStyle = ci === 7 ? COLORS.navyDark : COLORS.text;
-      ctx.font = `${ci === 7 ? '700' : '400'} 18px ${FONT_FAMILY}`;
+      ctx.fillStyle = ci === 8 ? COLORS.navyDark : COLORS.text;
+      ctx.font = `${ci === 8 ? '700' : '400'} 18px ${FONT_FAMILY}`;
       const tx = col.align === 'right' ? cx + col.w - 8 : cx + 8;
       drawTruncatedText(ctx, val, tx, y + 39, col.w - 16, col.align);
       cx += col.w;
