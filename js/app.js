@@ -76,6 +76,16 @@ function escapeHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
+const DEAN_SIGNATURE_HTML = `
+  <div class="brand-signoff" aria-hidden="true">
+    <svg viewBox="0 0 180 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M18 48 C22 24, 28 12, 30 10 C28 24, 25 40, 26 48 M12 24 C28 14, 52 14, 54 28 C56 41, 35 49, 20 45" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M56 38 C64 38, 72 33, 70 29 C67 25, 58 29, 58 37 C58 43, 66 45, 74 39 C80 34, 86 28, 92 29 C96 30, 96 39, 90 42 C84 44, 78 39, 82 33 C85 28, 93 29, 95 36 C96 42, 102 42, 106 35 C109 30, 113 28, 114 35 C115 41, 118 32, 124 30 C129 29, 131 37, 134 40 C138 42, 146 37, 152 32" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="158" cy="39" r="2" fill="currentColor"/>
+    </svg>
+  </div>
+`;
+
 function openModal(html) {
   modalSheet.innerHTML = html;
   modalBackdrop.classList.remove('hidden');
@@ -194,6 +204,7 @@ function renderTripsView() {
         <div class="empty-desc">按每次出行或客户建一个账本，出门离线随手记用车、停车和代付截图</div>
         <button class="btn btn-primary" id="btnEmptyNewTrip">＋ 新建第一个行程</button>
       </div>
+      ${DEAN_SIGNATURE_HTML}
     `;
     document.getElementById('btnEmptyNewTrip').onclick = () => openTripModal();
   } else {
@@ -216,6 +227,7 @@ function renderTripsView() {
       `
         )
         .join('')}
+      ${DEAN_SIGNATURE_HTML}
     `;
   }
 
@@ -383,6 +395,7 @@ function renderTripDetailView() {
     </div>
     ${pendingHtml}
     ${dayListHtml}
+    ${DEAN_SIGNATURE_HTML}
   `;
 
   if (pendingItems.length > 0) {

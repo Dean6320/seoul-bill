@@ -460,12 +460,45 @@ async function drawReceiptGrid(ctx, receipts, startY, pad, innerW) {
   return y;
 }
 
+function drawDeanSignature(ctx, rightX, centerY, height, color, alpha = 0.76) {
+  if (typeof Path2D !== 'function') return;
+  const scale = height / 64;
+  const width = 180 * scale;
+  const x = rightX - width;
+  const y = centerY - height / 2;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 1.8;
+  ctx.stroke(
+    new Path2D(
+      'M18 48 C22 24, 28 12, 30 10 C28 24, 25 40, 26 48 M12 24 C28 14, 52 14, 54 28 C56 41, 35 49, 20 45'
+    )
+  );
+  ctx.lineWidth = 1.7;
+  ctx.stroke(
+    new Path2D(
+      'M56 38 C64 38, 72 33, 70 29 C67 25, 58 29, 58 37 C58 43, 66 45, 74 39 C80 34, 86 28, 92 29 C96 30, 96 39, 90 42 C84 44, 78 39, 82 33 C85 28, 93 29, 95 36 C96 42, 102 42, 106 35 C109 30, 113 28, 114 35 C115 41, 118 32, 124 30 C129 29, 131 37, 134 40 C138 42, 146 37, 152 32'
+    )
+  );
+  ctx.beginPath();
+  ctx.arc(158, 39, 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawFooter(ctx, totalH, pad, pageInfo) {
   ctx.fillStyle = COLORS.muted;
   ctx.font = `400 17px ${FONT_FAMILY}`;
-  ctx.textAlign = 'right';
+  ctx.textAlign = 'left';
   const label = pageInfo.totalPages > 1 ? `第 ${pageInfo.pageIndex} / ${pageInfo.totalPages} 页` : '共 1 页';
-  ctx.fillText(label, CANVAS_WIDTH - pad, totalH - 26);
+  ctx.fillText(label, pad, totalH - 26);
+  drawDeanSignature(ctx, CANVAS_WIDTH - pad, totalH - 32, 38, COLORS.navyDark, 0.76);
 }
 
 function renderSummaryCanvas(billJson, totals, pageInfo, opts = {}) {
@@ -553,6 +586,7 @@ async function renderReceiptsCanvas(billJson, pageInfo) {
   ctx.fillText(`第 ${pageInfo.pageIndex} / ${pageInfo.totalPages} 页`, CANVAS_WIDTH - pad, 66);
 
   await drawReceiptGrid(ctx, receipts, 140, pad, innerW);
+  drawFooter(ctx, totalH, pad, pageInfo);
   return canvas;
 }
 
