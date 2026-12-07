@@ -15,6 +15,7 @@ import {
   formatKrw,
   formatMan,
   formatOvertimeHours,
+  formatRmb,
   formatTimeRangeInput,
   krwToMan,
   manToKrw,
@@ -224,6 +225,7 @@ function renderTripsView() {
             ${t.clientName ? `<span>客户：${escapeHtml(t.clientName)}</span>` : ''}
             ${t.defaultDriver ? `<span>默认司机：${escapeHtml(t.defaultDriver)}</span>` : ''}
             ${t.prepaid !== null && t.prepaid !== undefined ? `<span>预付：${formatMan(t.prepaid)}万</span>` : ''}
+            ${t.rmbAmount !== null && t.rmbAmount !== undefined && Number.isFinite(Number(t.rmbAmount)) ? `<span class="trip-rmb-tag">实收：${formatRmb(t.rmbAmount)}</span>` : ''}
           </div>
         </div>
       `
@@ -254,7 +256,7 @@ function renderTripDetailView() {
       <button class="icon-btn" id="btnBackTrips">←</button>
       <div style="min-width: 0;">
         <h1>${escapeHtml(trip.title || '行程账单')}</h1>
-        <div class="top-bar-sub">${trip.clientName ? `客户 ${escapeHtml(trip.clientName)} · ` : ''}${formatKrw(totals.krwTotal)}</div>
+        <div class="top-bar-sub">${trip.clientName ? `客户 ${escapeHtml(trip.clientName)} · ` : ''}${formatKrw(totals.krwTotal)}${totals.rmbAmount !== null ? ` · 实收 ${formatRmb(totals.rmbAmount)}` : ''}</div>
       </div>
     </div>
     <button class="icon-btn" id="btnTripSettings">设置</button>
@@ -551,6 +553,10 @@ function openTripModal(existing = null) {
         </div>
       </div>
       <div class="form-group">
+        <label>最终人民币结算金额（¥，选填，手动填写）</label>
+        <input class="input" type="number" step="any" inputmode="decimal" id="fTripRmb" value="${t.rmbAmount ?? ''}" placeholder="如 10450，留空则不显示" />
+      </div>
+      <div class="form-group">
         <label>账单底部备注（选填）</label>
         <input class="input" id="fTripFootnote" value="${escapeHtml(t.footnote)}" placeholder="如：汇率按当天结算" />
       </div>
@@ -566,6 +572,8 @@ function openTripModal(existing = null) {
       t.defaultDriver = document.getElementById('fTripDriver').value;
       const prepaidRaw = document.getElementById('fTripPrepaid').value.trim();
       t.prepaid = prepaidRaw === '' ? null : Number(prepaidRaw);
+      const rmbRaw = document.getElementById('fTripRmb').value.trim();
+      t.rmbAmount = rmbRaw === '' ? null : Number(rmbRaw);
       t.status = document.getElementById('fTripStatus').value;
       t.footnote = document.getElementById('fTripFootnote').value;
       t.rates = {
@@ -1301,6 +1309,14 @@ function openExportModal() {
         ? `<div class="pending-banner" style="margin-bottom: 14px;">⚠️ 当前有 ${totals.pendingCount} 笔“待补填金额”草稿。导出账单时会自动跳过它们（绝不按 0 元计入），建议先补齐后再发给对方。</div>`
         : ''
     }
+    <div class="rmb-bar">
+      <label class="rmb-bar-label" for="fExportRmb">最终人民币金额（选填）</label>
+      <div class="rmb-bar-input-wrap">
+        <span class="rmb-prefix">¥</span>
+        <input class="input rmb-input" type="number" step="any" inputmode="decimal" id="fExportRmb" value="${totals.rmbAmount ?? ''}" placeholder="手填最终人民币" />
+      </div>
+    </div>
+    <div style="font-size: 12px; color: var(--muted); margin: -6px 4px 12px;">提示：填好后会自动显示在「整单合并 / 整单分页」长图及电脑 Excel 中。</div>
     <div class="card export-card">
       <div class="export-card-title">1. 手机直接出对账长图（PNG）</div>
       <div class="export-options">
@@ -1346,8 +1362,37 @@ function openExportModal() {
 
   document.getElementById('btnCloseModal').onclick = closeModal;
 
+  const exportRmbInput = document.getElementById('fExportRmb');
+  async function commitExportRmb() {
+    const raw = exportRmbInput.value.trim();
+    let nextRmb = null;
+    if (raw !== '') {
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        showToast('请输入有效的人民币金额');
+        exportRmbInput.value = state.bundle.trip.rmbAmount ?? '';
+        return false;
+      }
+      nextRmb = Math.round((parsed + Number.EPSILON) * 100) / 100;
+    }
+    const prevRmb = state.bundle.trip.rmbAmount ?? null;
+    if (nextRmb !== prevRmb) {
+      const updated = createTrip({ ...state.bundle.trip, rmbAmount: nextRmb });
+      await saveTrip(updated);
+      state.bundle = await getTripBundle(state.currentTripId);
+      render();
+    }
+    return true;
+  }
+  exportRmbInput.onchange = () => {
+    commitExportRmb();
+  };
+
   document.getElementById('btnExportPng').onclick = async () => {
-    if (totals.pendingCount > 0 && !confirm(`仍有 ${totals.pendingCount} 笔待补填截图未填金额。是否跳过它们继续生成对账长图？`)) {
+    if (!(await commitExportRmb())) return;
+    const { trip: curTrip, dayRecords: curDays, expenses: curExpenses, receipts: curReceipts } = state.bundle;
+    const curTotals = calcTripTotals(curTrip, curDays, curExpenses);
+    if (curTotals.pendingCount > 0 && !confirm(`仍有 ${curTotals.pendingCount} 笔待补填截图未填金额。是否跳过它们继续生成对账长图？`)) {
       return;
     }
     const includeReceipts = document.getElementById('chkIncludeReceipts').checked;
@@ -1356,10 +1401,10 @@ function openExportModal() {
     try {
       let pages;
       if (mode === 'by-day') {
-        pages = await renderAllDaysToBlobs(trip, dayRecords, expenses, receipts, { includeReceipts });
+        pages = await renderAllDaysToBlobs(curTrip, curDays, curExpenses, curReceipts, { includeReceipts });
         openPngPreviewModal(pages, `按天对账图（共 ${pages.length} 张）`);
       } else {
-        pages = await renderBillPagesToBlobs(trip, dayRecords, expenses, receipts, {
+        pages = await renderBillPagesToBlobs(curTrip, curDays, curExpenses, curReceipts, {
           includeReceipts,
           mergeReceipts: mode === 'merged',
         });
@@ -1371,14 +1416,17 @@ function openExportModal() {
   };
 
   document.getElementById('btnExportZip').onclick = async () => {
-    if (totals.pendingCount > 0 && !confirm(`仍有 ${totals.pendingCount} 笔待补填截图。导出电脑包时 bill.json 会跳过它们并附警示，确认导出？`)) {
+    if (!(await commitExportRmb())) return;
+    const { trip: curTrip, dayRecords: curDays, expenses: curExpenses, receipts: curReceipts } = state.bundle;
+    const curTotals = calcTripTotals(curTrip, curDays, curExpenses);
+    if (curTotals.pendingCount > 0 && !confirm(`仍有 ${curTotals.pendingCount} 笔待补填截图。导出电脑包时 bill.json 会跳过它们并附警示，确认导出？`)) {
       return;
     }
     showToast('正在打包 .zip…');
-    const exported = buildBillExport(trip, dayRecords, expenses, receipts);
+    const exported = buildBillExport(curTrip, curDays, curExpenses, curReceipts);
     const entries = [
       { name: 'bill.json', data: JSON.stringify(exported.billJson, null, 2) },
-      { name: 'trip_backup.json', data: buildBackupJson(trip, dayRecords, expenses, receipts) },
+      { name: 'trip_backup.json', data: buildBackupJson(curTrip, curDays, curExpenses, curReceipts) },
     ];
     for (const rf of exported.receiptFiles) {
       if (rf.receipt?.blob) {
@@ -1387,22 +1435,24 @@ function openExportModal() {
       }
     }
     const zipBlob = createZipBlob(entries);
-    const safeTitle = (trip.title || 'bill').replace(/[\\/:*?"<>|]/g, '_');
+    const safeTitle = (curTrip.title || 'bill').replace(/[\\/:*?"<>|]/g, '_');
     triggerDownload(zipBlob, `${safeTitle}_bill_pack.zip`);
     showToast('电脑包 .zip 已开始下载');
   };
 
   document.getElementById('btnExportBackup').onclick = async () => {
+    if (!(await commitExportRmb())) return;
+    const { trip: curTrip, dayRecords: curDays, expenses: curExpenses, receipts: curReceipts } = state.bundle;
     showToast('正在打包完整备份（含刷卡原图）…');
     try {
       const receiptsWithData = [];
-      for (const r of receipts) {
+      for (const r of curReceipts) {
         const dataUrl = r.blob ? await blobToDataUrl(r.blob) : null;
         receiptsWithData.push({ ...r, dataUrl });
       }
-      const text = buildBackupJson(trip, dayRecords, expenses, receiptsWithData);
+      const text = buildBackupJson(curTrip, curDays, curExpenses, receiptsWithData);
       const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-      const safeTitle = (trip.title || 'trip').replace(/[\\/:*?"<>|]/g, '_');
+      const safeTitle = (curTrip.title || 'trip').replace(/[\\/:*?"<>|]/g, '_');
       triggerDownload(blob, `${safeTitle}_backup.json`);
       showToast('完整备份 .json 已下载（含全部截图）');
     } catch (err) {

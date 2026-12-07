@@ -56,6 +56,7 @@ export function createTrip({
   vehicleType = 'carnival',
   rates = {},
   prepaid = null,
+  rmbAmount = null,
   footnote = '',
   status = 'active',
   createdAt = new Date().toISOString(),
@@ -77,6 +78,10 @@ export function createTrip({
         : preset.overtimePerHour,
     },
     prepaid: prepaid === null || prepaid === '' || prepaid === undefined ? null : Number(prepaid),
+    rmbAmount:
+      rmbAmount === null || rmbAmount === '' || rmbAmount === undefined || !Number.isFinite(Number(rmbAmount))
+        ? null
+        : Number(rmbAmount),
     footnote: String(footnote || '').trim(),
     status: status === 'settled' ? 'settled' : 'active',
     createdAt,

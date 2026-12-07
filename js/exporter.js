@@ -268,6 +268,7 @@ export function buildBillExport(trip, dayRecords = [], expenses = [], receipts =
     rows: allRows,
     expenses: exportedExpenses,
     receipts: exportedReceipts,
+    rmbAmount: totals.rmbAmount,
     settlement:
       hasPrepaid || warnings.length > 0
         ? {

@@ -29,6 +29,15 @@ export function formatKrw(krw) {
   return `₩${n.toLocaleString('en-US')}`;
 }
 
+export function formatRmb(val) {
+  if (val === null || val === undefined || val === '') return '';
+  const num = Number(val);
+  if (!Number.isFinite(num)) return '';
+  const n = Math.round((num + Number.EPSILON) * 100) / 100;
+  if (Number.isInteger(n)) return `¥${n.toLocaleString('en-US')}`;
+  return `¥${n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
 function parseTimeToMinutes(timeStr) {
   if (!timeStr || typeof timeStr !== 'string') return null;
   const match = timeStr.trim().replace(/：/g, ':').match(/^(\d{1,2}):(\d{2})$/);
@@ -229,6 +238,13 @@ export function calcTripTotals(trip, dayRecords = [], expenses = []) {
   const hasPrepaid = trip?.prepaid !== null && trip?.prepaid !== undefined && Number.isFinite(Number(trip.prepaid));
   const prepaid = hasPrepaid ? roundMan(trip.prepaid) : null;
   const change = hasPrepaid ? roundMan(prepaid - grandTotal) : null;
+  const hasRmb =
+    trip?.rmbAmount !== null &&
+    trip?.rmbAmount !== undefined &&
+    trip?.rmbAmount !== '' &&
+    Number.isFinite(Number(trip.rmbAmount)) &&
+    Number(trip.rmbAmount) >= 0;
+  const rmbAmount = hasRmb ? Math.round((Number(trip.rmbAmount) + Number.EPSILON) * 100) / 100 : null;
 
   return {
     carTotal,
@@ -237,6 +253,7 @@ export function calcTripTotals(trip, dayRecords = [], expenses = []) {
     krwTotal,
     prepaid,
     change,
+    rmbAmount,
     pendingCount,
     dayMap,
   };

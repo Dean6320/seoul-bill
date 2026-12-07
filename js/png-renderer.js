@@ -1,4 +1,4 @@
-import { calcTripTotals, formatKrw, formatMan, formatOvertimeHours } from './calc.js';
+import { calcTripTotals, formatKrw, formatMan, formatOvertimeHours, formatRmb } from './calc.js';
 import { buildBillExport } from './exporter.js';
 
 export const CANVAS_WIDTH = 1080;
@@ -237,7 +237,9 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
           value: formatMan(Math.abs(totals.change)),
           color: totals.change >= 0 ? COLORS.green : COLORS.red,
         }
-      : { label: '折合韩元总额', value: formatKrw(totals.krwTotal), color: COLORS.navyDark },
+      : totals.rmbAmount !== null && totals.rmbAmount !== undefined
+        ? { label: '人民币结算（RMB）', value: formatRmb(totals.rmbAmount), color: COLORS.navyDark, highlight: true }
+        : { label: '折合韩元总额', value: formatKrw(totals.krwTotal), color: COLORS.navyDark },
   ];
 
   kpis.forEach((k, idx) => {
@@ -335,11 +337,36 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
   ctx.fillStyle = COLORS.accentBg;
   ctx.fillRect(pad, y, innerW, 48);
   ctx.fillStyle = COLORS.navyDark;
-  ctx.font = `700 20px ${FONT_FAMILY}`;
-  ctx.textAlign = 'left';
-  ctx.fillText(`合计（折合 ${formatKrw(totals.krwTotal)}）`, pad + 12, y + 31);
-  ctx.textAlign = 'right';
-  ctx.fillText(`${formatMan(totals.grandTotal)} 万韩元`, pad + innerW - 12, y + 31);
+  if (totals.rmbAmount !== null && totals.rmbAmount !== undefined) {
+    drawFitText(
+      ctx,
+      `合计：${formatMan(totals.grandTotal)} 万韩元（折合 ${formatKrw(totals.krwTotal)}）`,
+      pad + 12,
+      y + 31,
+      innerW * 0.58,
+      700,
+      19,
+      14,
+      'left'
+    );
+    drawFitText(
+      ctx,
+      `人民币 ${formatRmb(totals.rmbAmount)}`,
+      pad + innerW - 12,
+      y + 31,
+      innerW * 0.38,
+      700,
+      21,
+      15,
+      'right'
+    );
+  } else {
+    ctx.font = `700 20px ${FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(`合计（折合 ${formatKrw(totals.krwTotal)}）`, pad + 12, y + 31);
+    ctx.textAlign = 'right';
+    ctx.fillText(`${formatMan(totals.grandTotal)} 万韩元`, pad + innerW - 12, y + 31);
+  }
   y += 72;
 
   // Section 2: Expense Details
@@ -640,7 +667,7 @@ export function filterBundleByDate(trip, dayRecords = [], expenses = [], receipt
     if (e?.receiptId) neededReceiptIds.add(e.receiptId);
   }
   const receiptsForDate = (receipts || []).filter((r) => neededReceiptIds.has(r.id));
-  const dayTrip = { ...(trip || {}), prepaid: null };
+  const dayTrip = { ...(trip || {}), prepaid: null, rmbAmount: null };
   return {
     trip: dayTrip,
     dayRecords: dayRecordsForDate,
