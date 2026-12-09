@@ -163,28 +163,26 @@ async function reloadCurrentTrip() {
 
 function render() {
   if (state.view === 'trips') {
-    bottomBar.classList.add('hidden');
     renderTripsView();
   } else {
-    bottomBar.classList.remove('hidden');
     renderTripDetailView();
   }
 }
 
 function renderTripsView() {
   topBar.innerHTML = `
-    <div>
+    <div style="min-width: 0;">
       <h1>韩国行程代付记账</h1>
       <div class="top-bar-sub">纯离线本地保存 · 零 API Key</div>
     </div>
-    <div class="row-inline">
-      <button class="icon-btn" id="btnImportBackup">导入备份</button>
-      <button class="icon-btn" id="btnNewTrip">＋ 新行程</button>
-    </div>
   `;
 
-  document.getElementById('btnNewTrip').onclick = () => openTripModal();
-  document.getElementById('btnImportBackup').onclick = () => backupImportInput.click();
+  bottomBar.innerHTML = `
+    <div class="bottom-home-grid">
+      <button type="button" class="bottom-home-btn" data-action="import-backup">导入备份</button>
+      <button type="button" class="bottom-home-btn primary" data-action="new-trip">＋ 新行程</button>
+    </div>
+  `;
 
   const filtered = state.trips.filter((t) =>
     state.filterStatus === 'all' ? true : t.status === state.filterStatus
@@ -252,21 +250,36 @@ function renderTripDetailView() {
   const receiptMap = new Map(receipts.map((r) => [r.id, r]));
 
   topBar.innerHTML = `
-    <div class="row-inline" style="min-width: 0;">
-      <button class="icon-btn" id="btnBackTrips">←</button>
-      <div style="min-width: 0;">
-        <h1>${escapeHtml(trip.title || '行程账单')}</h1>
-        <div class="top-bar-sub">${trip.clientName ? `客户 ${escapeHtml(trip.clientName)} · ` : ''}${formatKrw(totals.krwTotal)}${totals.rmbAmount !== null ? ` · 实收 ${formatRmb(totals.rmbAmount)}` : ''}</div>
-      </div>
+    <div style="min-width: 0;">
+      <h1>${escapeHtml(trip.title || '行程账单')}</h1>
+      <div class="top-bar-sub">${trip.clientName ? `客户 ${escapeHtml(trip.clientName)} · ` : ''}${formatKrw(totals.krwTotal)}${totals.rmbAmount !== null ? ` · 实收 ${formatRmb(totals.rmbAmount)}` : ''}</div>
     </div>
-    <button class="icon-btn" id="btnTripSettings">设置</button>
   `;
 
-  document.getElementById('btnBackTrips').onclick = async () => {
-    state.view = 'trips';
-    await refreshTrips();
-  };
-  document.getElementById('btnTripSettings').onclick = () => openTripModal(trip);
+  bottomBar.innerHTML = `
+    <div class="bottom-sub-row">
+      <button type="button" class="bottom-sub-btn" data-action="back-trips">← 返回行程列表</button>
+      <button type="button" class="bottom-sub-btn" data-action="trip-settings">⚙ 行程设置</button>
+    </div>
+    <div class="bottom-main-grid">
+      <button type="button" class="action-btn primary" data-action="open-expense">
+        <span class="action-icon">＋</span>
+        <span>记代付</span>
+      </button>
+      <button type="button" class="action-btn" data-action="quick-placeholder">
+        <span class="action-icon">📷</span>
+        <span>先传图</span>
+      </button>
+      <button type="button" class="action-btn" data-action="open-day">
+        <span class="action-icon">🚗</span>
+        <span>用车/停车</span>
+      </button>
+      <button type="button" class="action-btn accent" data-action="open-export">
+        <span class="action-icon">📤</span>
+        <span>导出账单</span>
+      </button>
+    </div>
+  `;
 
   const kpi4 =
     totals.prepaid !== null
@@ -1504,11 +1517,26 @@ function openPngPreviewModal(pages, customTitle = null) {
 // GLOBAL EVENTS & BOOTSTRAP
 // ============================================================================
 
-bottomBar.addEventListener('click', (e) => {
+bottomBar.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-action]');
-  if (!btn || !state.bundle) return;
+  if (!btn) return;
   const act = btn.dataset.action;
-  if (act === 'open-expense') openExpenseModal();
+  if (act === 'import-backup') {
+    backupImportInput.click();
+    return;
+  }
+  if (act === 'new-trip') {
+    openTripModal();
+    return;
+  }
+  if (act === 'back-trips') {
+    state.view = 'trips';
+    await refreshTrips();
+    return;
+  }
+  if (!state.bundle) return;
+  if (act === 'trip-settings') openTripModal(state.bundle.trip);
+  else if (act === 'open-expense') openExpenseModal();
   else if (act === 'quick-placeholder') placeholderFileInput.click();
   else if (act === 'open-day') openDayModal();
   else if (act === 'open-export') openExportModal();
