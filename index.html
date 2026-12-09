@@ -20,25 +20,8 @@
     <!-- Main Scrollable View -->
     <main class="main-content" id="mainContent"></main>
 
-    <!-- Bottom Fixed Action Bar (visible in trip view) -->
-    <nav class="bottom-bar hidden" id="bottomBar">
-      <button class="action-btn primary" data-action="open-expense">
-        <span class="action-icon">＋</span>
-        <span>记代付</span>
-      </button>
-      <button class="action-btn" data-action="quick-placeholder">
-        <span class="action-icon">📷</span>
-        <span>先传图</span>
-      </button>
-      <button class="action-btn" data-action="open-day">
-        <span class="action-icon">🚗</span>
-        <span>用车/停车</span>
-      </button>
-      <button class="action-btn accent" data-action="open-export">
-        <span class="action-icon">📤</span>
-        <span>导出账单</span>
-      </button>
-    </nav>
+    <!-- Bottom Fixed Action Bar (rendered per view) -->
+    <nav class="bottom-bar" id="bottomBar"></nav>
   </div>
 
   <!-- Hidden file inputs -->

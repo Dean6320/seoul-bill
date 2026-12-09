@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kr-trip-bill-v24';
+const CACHE_NAME = 'kr-trip-bill-v26';
 const ASSETS = [
   './',
   './index.html',
