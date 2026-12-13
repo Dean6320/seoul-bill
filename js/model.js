@@ -1,12 +1,61 @@
 export const VEHICLE_PRESETS = Object.freeze([
-  Object.freeze({ id: 'carnival', name: '起亚 Carnival', shortName: 'Carnival', airport: 9, charter: 30, baseHours: 8, overtimePerHour: 4 }),
-  Object.freeze({ id: 'staria', name: '现代 Staria', shortName: 'Staria', airport: 12, charter: 35, baseHours: 8, overtimePerHour: 5 }),
-  Object.freeze({ id: 'alphard', name: '丰田 埃尔法', shortName: '埃尔法', airport: 25, charter: 60, baseHours: 8, overtimePerHour: 8 }),
-  Object.freeze({ id: 'lm500h', name: '雷克萨斯 LM500h', shortName: 'LM500h', airport: 30, charter: 80, baseHours: 8, overtimePerHour: 10 }),
+  Object.freeze({
+    id: 'carnival',
+    name: '起亚 Carnival',
+    shortName: 'Carnival',
+    airport: 9,
+    charter: 30,
+    baseHours: 8,
+    overtimePerHour: 4,
+    cny: Object.freeze({ airport: 450, charter: 1500, baseHours: 8, overtimePerHour: 200 }),
+  }),
+  Object.freeze({
+    id: 'staria',
+    name: '现代 Staria',
+    shortName: 'Staria',
+    airport: 12,
+    charter: 35,
+    baseHours: 8,
+    overtimePerHour: 5,
+    cny: Object.freeze({ airport: 600, charter: 1800, baseHours: 8, overtimePerHour: 250 }),
+  }),
+  Object.freeze({
+    id: 'alphard',
+    name: '丰田 埃尔法',
+    shortName: '埃尔法',
+    airport: 25,
+    charter: 60,
+    baseHours: 8,
+    overtimePerHour: 8,
+    cny: Object.freeze({ airport: 1200, charter: 3000, baseHours: 8, overtimePerHour: 400 }),
+  }),
+  Object.freeze({
+    id: 'lm500h',
+    name: '雷克萨斯 LM500h',
+    shortName: 'LM500h',
+    airport: 30,
+    charter: 80,
+    baseHours: 8,
+    overtimePerHour: 10,
+    cny: Object.freeze({ airport: 1500, charter: 4000, baseHours: 8, overtimePerHour: 500 }),
+  }),
 ]);
 
 export function getVehiclePreset(id) {
   return VEHICLE_PRESETS.find((v) => v.id === id) || VEHICLE_PRESETS[0];
+}
+
+export function getVehicleRates(id, currency = 'KRW') {
+  const preset = getVehiclePreset(id);
+  if (currency === 'CNY' && preset.cny) {
+    return { ...preset.cny };
+  }
+  return {
+    airport: preset.airport,
+    charter: preset.charter,
+    baseHours: preset.baseHours,
+    overtimePerHour: preset.overtimePerHour,
+  };
 }
 
 export const DEFAULT_RATES = Object.freeze({
@@ -54,8 +103,10 @@ export function createTrip({
   clientName = '',
   defaultDriver = '',
   vehicleType = 'carnival',
+  carCurrency = 'KRW',
   rates = {},
   prepaid = null,
+  prepaidCny = null,
   rmbAmount = null,
   footnote = '',
   status = 'active',
@@ -63,21 +114,28 @@ export function createTrip({
   updatedAt = new Date().toISOString(),
 } = {}) {
   const preset = getVehiclePreset(vehicleType);
+  const normCurrency = carCurrency === 'CNY' ? 'CNY' : 'KRW';
+  const baseRates = getVehicleRates(preset.id, normCurrency);
   return {
     id,
     title: String(title || '').trim(),
     clientName: String(clientName || '').trim(),
     defaultDriver: String(defaultDriver || '').trim(),
     vehicleType: preset.id,
+    carCurrency: normCurrency,
     rates: {
-      airport: Number.isFinite(Number(rates?.airport)) ? Number(rates.airport) : preset.airport,
-      charter: Number.isFinite(Number(rates?.charter)) ? Number(rates.charter) : preset.charter,
-      baseHours: Number.isFinite(Number(rates?.baseHours)) ? Number(rates.baseHours) : preset.baseHours,
+      airport: Number.isFinite(Number(rates?.airport)) ? Number(rates.airport) : baseRates.airport,
+      charter: Number.isFinite(Number(rates?.charter)) ? Number(rates.charter) : baseRates.charter,
+      baseHours: Number.isFinite(Number(rates?.baseHours)) ? Number(rates.baseHours) : baseRates.baseHours,
       overtimePerHour: Number.isFinite(Number(rates?.overtimePerHour))
         ? Number(rates.overtimePerHour)
-        : preset.overtimePerHour,
+        : baseRates.overtimePerHour,
     },
     prepaid: prepaid === null || prepaid === '' || prepaid === undefined ? null : Number(prepaid),
+    prepaidCny:
+      prepaidCny === null || prepaidCny === '' || prepaidCny === undefined || !Number.isFinite(Number(prepaidCny))
+        ? null
+        : Number(prepaidCny),
     rmbAmount:
       rmbAmount === null || rmbAmount === '' || rmbAmount === undefined || !Number.isFinite(Number(rmbAmount))
         ? null
@@ -94,6 +152,7 @@ export function createDayRecord({
   tripId,
   date = todayIsoDate(),
   vehicleType = '',
+  carCurrency = '',
   startTime = '',
   endTime = '',
   airport = null,
@@ -105,11 +164,13 @@ export function createDayRecord({
   note = '',
   createdAt = new Date().toISOString(),
 } = {}) {
+  const normCarCurrency = carCurrency === 'CNY' || carCurrency === 'KRW' ? carCurrency : '';
   return {
     id,
     tripId,
     date: String(date || todayIsoDate()).trim(),
     vehicleType: String(vehicleType || '').trim(),
+    carCurrency: normCarCurrency,
     startTime: String(startTime || '').trim(),
     endTime: String(endTime || '').trim(),
     airport: airport === null || airport === '' || airport === undefined ? null : Number(airport),
@@ -138,6 +199,7 @@ export function createExpense({
   dayRecordId = null,
   date = todayIsoDate(),
   amount = null,
+  currency = 'KRW',
   category = '餐饮',
   item = '',
   paymentMethod = '刷卡',
@@ -155,6 +217,7 @@ export function createExpense({
     dayRecordId: dayRecordId || null,
     date: String(date || todayIsoDate()).trim(),
     amount: pendingFlag ? null : numericAmount,
+    currency: currency === 'CNY' ? 'CNY' : 'KRW',
     category: String(category || '其他').trim(),
     item: String(item || '').trim(),
     paymentMethod: String(paymentMethod || '刷卡').trim(),

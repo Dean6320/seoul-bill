@@ -8,6 +8,7 @@ import {
   createReceipt,
   createTrip,
   getVehiclePreset,
+  getVehicleRates,
   todayIsoDate,
 } from './model.js';
 import {
@@ -20,7 +21,9 @@ import {
   krwToMan,
   manToKrw,
   parseTimeRange,
+  resolveCarCurrency,
   resolveOvertimeHours,
+  roundCny,
   roundMan,
   suggestOvertimeFee,
   sumParking,
@@ -173,7 +176,6 @@ function renderTripsView() {
   topBar.innerHTML = `
     <div style="min-width: 0;">
       <h1>韩国行程代付记账</h1>
-      <div class="top-bar-sub">纯离线本地保存 · 零 API Key</div>
     </div>
   `;
 
@@ -202,8 +204,7 @@ function renderTripsView() {
       <div class="card empty-state">
         <div class="empty-icon">🧾</div>
         <div class="empty-title">还没有行程账本</div>
-        <div class="empty-desc">按每次出行或客户建一个账本，出门离线随手记用车、停车和代付截图</div>
-        <button class="btn btn-primary" id="btnEmptyNewTrip">＋ 新建第一个行程</button>
+        <button class="btn btn-primary" id="btnEmptyNewTrip">＋ 新建行程</button>
       </div>
       ${DEAN_SIGNATURE_HTML}
     `;
@@ -222,7 +223,9 @@ function renderTripsView() {
           <div class="trip-meta">
             ${t.clientName ? `<span>客户：${escapeHtml(t.clientName)}</span>` : ''}
             ${t.defaultDriver ? `<span>默认司机：${escapeHtml(t.defaultDriver)}</span>` : ''}
-            ${t.prepaid !== null && t.prepaid !== undefined ? `<span>预付：${formatMan(t.prepaid)}万</span>` : ''}
+            ${t.carCurrency === 'CNY' ? `<span>车费：人民币</span>` : ''}
+            ${t.prepaid !== null && t.prepaid !== undefined ? `<span>韩元预付：${formatMan(t.prepaid)}万</span>` : ''}
+            ${t.prepaidCny !== null && t.prepaidCny !== undefined ? `<span>人民币预付：${formatRmb(t.prepaidCny)}</span>` : ''}
             ${t.rmbAmount !== null && t.rmbAmount !== undefined && Number.isFinite(Number(t.rmbAmount)) ? `<span class="trip-rmb-tag">实收：${formatRmb(t.rmbAmount)}</span>` : ''}
           </div>
         </div>
@@ -249,10 +252,20 @@ function renderTripDetailView() {
   const totals = calcTripTotals(trip, dayRecords, expenses);
   const receiptMap = new Map(receipts.map((r) => [r.id, r]));
 
+  const topSubParts = [];
+  if (trip.clientName) topSubParts.push(`客户 ${escapeHtml(trip.clientName)}`);
+  if (totals.hasCny) {
+    topSubParts.push(`人民币 ${formatRmb(totals.grandTotalCny)}`);
+    if (totals.grandTotal > 0) topSubParts.push(`韩元 ${formatKrw(totals.krwTotal)}`);
+  } else {
+    topSubParts.push(formatKrw(totals.krwTotal));
+  }
+  if (totals.rmbAmount !== null) topSubParts.push(`实收 ${formatRmb(totals.rmbAmount)}`);
+
   topBar.innerHTML = `
     <div style="min-width: 0;">
       <h1>${escapeHtml(trip.title || '行程账单')}</h1>
-      <div class="top-bar-sub">${trip.clientName ? `客户 ${escapeHtml(trip.clientName)} · ` : ''}${formatKrw(totals.krwTotal)}${totals.rmbAmount !== null ? ` · 实收 ${formatRmb(totals.rmbAmount)}` : ''}</div>
+      <div class="top-bar-sub">${topSubParts.join(' · ')}</div>
     </div>
   `;
 
@@ -281,18 +294,45 @@ function renderTripDetailView() {
     </div>
   `;
 
-  const kpi4 =
-    totals.prepaid !== null
-      ? {
-          label: totals.change >= 0 ? '预付后应找零（万）' : '尚需补付（万）',
-          value: formatMan(Math.abs(totals.change)),
-          cls: totals.change >= 0 ? 'green' : 'red',
-        }
-      : {
-          label: '折合韩元总额',
-          value: formatKrw(totals.krwTotal),
-          cls: '',
-        };
+  const kpiBoxes = totals.hasCny
+    ? [
+        { label: '人民币合计（车费等）', value: formatRmb(totals.grandTotalCny), cls: '', highlight: true },
+        { label: '韩元合计（停车/代付）', value: `${formatMan(totals.grandTotal)}万`, cls: '', highlight: false },
+        totals.prepaidCny !== null
+          ? {
+              label: totals.changeCny >= 0 ? '人民币应找零' : '人民币尚需补付',
+              value: formatRmb(Math.abs(totals.changeCny)),
+              cls: totals.changeCny >= 0 ? 'green' : 'red',
+              highlight: false,
+            }
+          : { label: '折合韩元金额', value: formatKrw(totals.krwTotal), cls: '', highlight: false },
+        totals.prepaid !== null
+          ? {
+              label: totals.change >= 0 ? '韩元应找零（万）' : '韩元尚需补付（万）',
+              value: formatMan(Math.abs(totals.change)),
+              cls: totals.change >= 0 ? 'green' : 'red',
+              highlight: false,
+            }
+          : { label: '韩元代付合计（万）', value: formatMan(totals.reimburseTotal), cls: '', highlight: false },
+      ]
+    : [
+        { label: '用车合计（万）', value: formatMan(totals.carTotal), cls: '', highlight: false },
+        { label: '代付合计（万）', value: formatMan(totals.reimburseTotal), cls: '', highlight: false },
+        { label: '应收总计（万）', value: formatMan(totals.grandTotal), cls: '', highlight: true },
+        totals.prepaid !== null
+          ? {
+              label: totals.change >= 0 ? '预付后应找零（万）' : '尚需补付（万）',
+              value: formatMan(Math.abs(totals.change)),
+              cls: totals.change >= 0 ? 'green' : 'red',
+              highlight: false,
+            }
+          : {
+              label: '折合韩元总额',
+              value: formatKrw(totals.krwTotal),
+              cls: '',
+              highlight: false,
+            },
+      ];
 
   const pendingItems = expenses.filter((e) => e.isPending);
   const pendingHtml =
@@ -317,7 +357,6 @@ function renderTripDetailView() {
       <div class="card empty-state">
         <div class="empty-icon">🚗</div>
         <div class="empty-title">行程还是空的</div>
-        <div class="empty-desc" style="margin-bottom: 0;">点底部按钮随时记代付、先传刷卡截图，或添加每日用车与停车费</div>
       </div>
     `
       : sortedDates
@@ -341,33 +380,41 @@ function renderTripDetailView() {
                 const cashPark = sumParking((d.parkingItems || []).filter((p) => p.method === '现金'));
 
                 const rowVehicle = getVehiclePreset(d.vehicleType || trip.vehicleType);
+                const rowCarCurrency = resolveCarCurrency(d, trip);
+                const isCnyCar = rowCarCurrency === 'CNY';
                 const rowRates =
                   d.vehicleType && d.vehicleType !== trip.vehicleType
-                    ? rowVehicle
-                    : trip.rates || DEFAULT_RATES;
+                    ? getVehicleRates(d.vehicleType, rowCarCurrency)
+                    : rowCarCurrency !== (trip.carCurrency === 'CNY' ? 'CNY' : 'KRW')
+                      ? getVehicleRates(rowVehicle.id, rowCarCurrency)
+                      : trip.rates || DEFAULT_RATES;
                 const otHrs = resolveOvertimeHours(d, rowRates);
+                const fmtCarAmt = (v) => (isCnyCar ? formatRmb(v) : `${formatMan(v)}万`);
 
                 const chips = [];
                 if (d.startTime || d.endTime) chips.push(`时间 <strong>${escapeHtml(d.startTime || '?')}-${escapeHtml(d.endTime || '?')}</strong>`);
-                if (d.airport) chips.push(`接送机 <strong>${formatMan(d.airport)}万</strong>`);
-                if (d.charter) chips.push(`包车 <strong>${formatMan(d.charter)}万</strong>`);
+                if (d.airport) chips.push(`接送机 <strong>${fmtCarAmt(d.airport)}</strong>`);
+                if (d.charter) chips.push(`包车 <strong>${fmtCarAmt(d.charter)}</strong>`);
                 if (d.overtime) {
                   chips.push(
                     otHrs
-                      ? `超时 <strong>${formatOvertimeHours(otHrs)} · ${formatMan(d.overtime)}万</strong>`
-                      : `超时 <strong>${formatMan(d.overtime)}万</strong>`
+                      ? `超时 <strong>${formatOvertimeHours(otHrs)} · ${fmtCarAmt(d.overtime)}</strong>`
+                      : `超时 <strong>${fmtCarAmt(d.overtime)}</strong>`
                   );
                 }
                 if (parkingSum > 0) {
                   chips.push(`停车 <strong>${formatMan(parkingSum)}万</strong>`);
                 }
+                const subParts = [];
+                if (stat.totalCny > 0) subParts.push(formatRmb(stat.totalCny));
+                if (stat.total > 0 || subParts.length === 0) subParts.push(`${formatMan(stat.total)}万`);
                 return `
                   <div class="card">
                     <div class="day-row-head">
                       <div>
                         <span class="badge">${escapeHtml(d.driver || trip.defaultDriver || '主车')}</span>
                         <span class="badge badge-subtle">${escapeHtml(rowVehicle.shortName)}</span>
-                        <span class="day-subtotal">小计 <strong>${formatMan(stat.total)}万</strong></span>
+                        <span class="day-subtotal">小计 <strong>${subParts.join(' + ')}</strong></span>
                       </div>
                       <div class="row-inline">
                         <button class="mini-btn" data-add-exp-day="${escapeHtml(d.id)}" data-add-exp-date="${escapeHtml(dateStr)}">＋代付</button>
@@ -404,22 +451,16 @@ function renderTripDetailView() {
 
   mainContent.innerHTML = `
     <div class="kpi-grid">
-      <div class="kpi-box">
-        <div class="kpi-label">用车合计（万）</div>
-        <div class="kpi-value">${formatMan(totals.carTotal)}</div>
-      </div>
-      <div class="kpi-box">
-        <div class="kpi-label">代付合计（万）</div>
-        <div class="kpi-value">${formatMan(totals.reimburseTotal)}</div>
-      </div>
-      <div class="kpi-box highlight">
-        <div class="kpi-label">应收总计（万）</div>
-        <div class="kpi-value">${formatMan(totals.grandTotal)}</div>
-      </div>
-      <div class="kpi-box">
-        <div class="kpi-label">${kpi4.label}</div>
-        <div class="kpi-value ${kpi4.cls}${kpi4.value.length > 9 ? ' compact' : ''}">${kpi4.value}</div>
-      </div>
+      ${kpiBoxes
+        .map(
+          (k) => `
+        <div class="kpi-box${k.highlight ? ' highlight' : ''}">
+          <div class="kpi-label">${k.label}</div>
+          <div class="kpi-value ${k.cls}${String(k.value).length > 9 ? ' compact' : ''}">${k.value}</div>
+        </div>
+      `
+        )
+        .join('')}
     </div>
     ${pendingHtml}
     ${dayListHtml}
@@ -486,7 +527,7 @@ function renderExpenseItemsHtml(exps, receiptMap) {
                   ${escapeHtml(e.category)} · ${escapeHtml(e.paymentMethod || '刷卡')}${e.note ? ` · ${escapeHtml(e.note)}` : ''}${rc ? ' · 📎已附截图' : ''}
                 </div>
               </div>
-              <div class="expense-amount">${e.isPending ? '待填' : `${formatMan(e.amount)}万`}</div>
+              <div class="expense-amount">${e.isPending ? '待填' : e.currency === 'CNY' ? formatRmb(e.amount) : `${formatMan(e.amount)}万`}</div>
             </div>
           `;
         })
@@ -502,41 +543,58 @@ function renderExpenseItemsHtml(exps, receiptMap) {
 function openTripModal(existing = null) {
   const t = existing ? { ...existing, rates: { ...existing.rates } } : createTrip({ title: '' });
   let selectedVehicle = t.vehicleType || 'carnival';
+  let selectedCurrency = t.carCurrency === 'CNY' ? 'CNY' : 'KRW';
 
   function renderTripForm() {
+    const isCny = selectedCurrency === 'CNY';
+    const unitLabel = isCny ? '¥' : '万';
     openModal(`
       <div class="modal-header">
         <h2>${existing ? '行程设置' : '新建行程账本'}</h2>
         <button class="mini-btn" id="btnCloseModal">关闭</button>
       </div>
       <div class="form-group">
-        <label>行程标题（如 11/7-11/11 或 Sam 11/12-11/17）*</label>
-        <input class="input" id="fTripTitle" value="${escapeHtml(t.title)}" placeholder="例如：Sam 11/7-11/11" />
+        <label>行程标题 *</label>
+        <input class="input" id="fTripTitle" value="${escapeHtml(t.title)}" />
       </div>
       <div class="form-group">
-        <label>默认使用车型（点选自动套用价目表）</label>
+        <label>默认车费币种</label>
         <div class="pill-group">
-          ${VEHICLE_PRESETS.map(
-            (v) =>
-              `<button type="button" class="pill ${selectedVehicle === v.id ? 'active' : ''}" data-trip-veh="${v.id}">${escapeHtml(v.shortName)} (${v.airport}/${v.charter}/${v.overtimePerHour}万)</button>`
-          ).join('')}
+          <button type="button" class="pill ${!isCny ? 'active' : ''}" data-trip-cur="KRW">韩元（万）</button>
+          <button type="button" class="pill ${isCny ? 'active' : ''}" data-trip-cur="CNY">人民币（¥）</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>默认使用车型</label>
+        <div class="pill-group">
+          ${VEHICLE_PRESETS.map((v) => {
+            const vr = getVehicleRates(v.id, selectedCurrency);
+            const tag = isCny ? `¥${vr.airport}/${vr.charter}/${vr.overtimePerHour}` : `${vr.airport}/${vr.charter}/${vr.overtimePerHour}万`;
+            return `<button type="button" class="pill ${selectedVehicle === v.id ? 'active' : ''}" data-trip-veh="${v.id}">${escapeHtml(v.shortName)} (${tag})</button>`;
+          }).join('')}
         </div>
       </div>
       <div class="row-2">
         <div class="form-group">
-          <label>客户/对象名（选填）</label>
-          <input class="input" id="fTripClient" value="${escapeHtml(t.clientName)}" placeholder="如 Sam" />
+          <label>客户/对象名</label>
+          <input class="input" id="fTripClient" value="${escapeHtml(t.clientName)}" />
         </div>
         <div class="form-group">
-          <label>默认司机名（选填）</label>
-          <input class="input" id="fTripDriver" value="${escapeHtml(t.defaultDriver)}" placeholder="如 自己/留空" />
+          <label>默认司机名</label>
+          <input class="input" id="fTripDriver" value="${escapeHtml(t.defaultDriver)}" />
         </div>
       </div>
       <div class="row-2">
         <div class="form-group">
-          <label>预付金（万韩元，选填）</label>
-          <input class="input" type="number" step="any" id="fTripPrepaid" value="${t.prepaid ?? ''}" placeholder="如 1970" />
+          <label>韩元预付（万）</label>
+          <input class="input" type="number" step="any" id="fTripPrepaid" value="${t.prepaid ?? ''}" />
         </div>
+        <div class="form-group">
+          <label>人民币预付（¥）</label>
+          <input class="input" type="number" step="any" id="fTripPrepaidCny" value="${t.prepaidCny ?? ''}" />
+        </div>
+      </div>
+      <div class="row-2">
         <div class="form-group">
           <label>行程状态</label>
           <select class="select" id="fTripStatus">
@@ -544,34 +602,34 @@ function openTripModal(existing = null) {
             <option value="settled" ${t.status === 'settled' ? 'selected' : ''}>已结清</option>
           </select>
         </div>
+        <div class="form-group">
+          <label>基本工时（小时）</label>
+          <input class="input" type="number" step="any" id="fRateHours" value="${t.rates.baseHours}" />
+        </div>
       </div>
       <div class="row-2">
         <div class="form-group">
-          <label>接送机默认（万）</label>
+          <label>接送机默认（${unitLabel}）</label>
           <input class="input" type="number" step="any" id="fRateAirport" value="${t.rates.airport}" />
         </div>
         <div class="form-group">
-          <label>包车默认（万/天）</label>
+          <label>包车默认（${unitLabel}/天）</label>
           <input class="input" type="number" step="any" id="fRateCharter" value="${t.rates.charter}" />
         </div>
       </div>
       <div class="row-2">
         <div class="form-group">
-          <label>基本工时（小时）</label>
-          <input class="input" type="number" step="any" id="fRateHours" value="${t.rates.baseHours}" />
-        </div>
-        <div class="form-group">
-          <label>超时单价（万/小时）</label>
+          <label>超时单价（${unitLabel}/小时）</label>
           <input class="input" type="number" step="any" id="fRateOvertime" value="${t.rates.overtimePerHour}" />
         </div>
+        <div class="form-group">
+          <label>最终人民币实收（¥）</label>
+          <input class="input" type="number" step="any" inputmode="decimal" id="fTripRmb" value="${t.rmbAmount ?? ''}" />
+        </div>
       </div>
       <div class="form-group">
-        <label>最终人民币结算金额（¥，选填，手动填写）</label>
-        <input class="input" type="number" step="any" inputmode="decimal" id="fTripRmb" value="${t.rmbAmount ?? ''}" placeholder="如 10450，留空则不显示" />
-      </div>
-      <div class="form-group">
-        <label>账单底部备注（选填）</label>
-        <input class="input" id="fTripFootnote" value="${escapeHtml(t.footnote)}" placeholder="如：汇率按当天结算" />
+        <label>账单底部备注</label>
+        <input class="input" id="fTripFootnote" value="${escapeHtml(t.footnote)}" />
       </div>
       <div class="btn-row">
         ${existing ? '<button class="btn btn-danger" id="btnDeleteTrip" style="flex: 0 0 96px;">删除</button>' : ''}
@@ -585,31 +643,37 @@ function openTripModal(existing = null) {
       t.defaultDriver = document.getElementById('fTripDriver').value;
       const prepaidRaw = document.getElementById('fTripPrepaid').value.trim();
       t.prepaid = prepaidRaw === '' ? null : Number(prepaidRaw);
+      const prepaidCnyRaw = document.getElementById('fTripPrepaidCny').value.trim();
+      t.prepaidCny = prepaidCnyRaw === '' ? null : Number(prepaidCnyRaw);
       const rmbRaw = document.getElementById('fTripRmb').value.trim();
       t.rmbAmount = rmbRaw === '' ? null : Number(rmbRaw);
       t.status = document.getElementById('fTripStatus').value;
       t.footnote = document.getElementById('fTripFootnote').value;
+      const fallbackRates = getVehicleRates(selectedVehicle, selectedCurrency);
       t.rates = {
-        airport: Number(document.getElementById('fRateAirport').value) || DEFAULT_RATES.airport,
-        charter: Number(document.getElementById('fRateCharter').value) || DEFAULT_RATES.charter,
-        baseHours: Number(document.getElementById('fRateHours').value) || DEFAULT_RATES.baseHours,
-        overtimePerHour: Number(document.getElementById('fRateOvertime').value) || DEFAULT_RATES.overtimePerHour,
+        airport: Number(document.getElementById('fRateAirport').value) || fallbackRates.airport,
+        charter: Number(document.getElementById('fRateCharter').value) || fallbackRates.charter,
+        baseHours: Number(document.getElementById('fRateHours').value) || fallbackRates.baseHours,
+        overtimePerHour: Number(document.getElementById('fRateOvertime').value) || fallbackRates.overtimePerHour,
       };
     };
 
     document.getElementById('btnCloseModal').onclick = closeModal;
+    modalSheet.querySelectorAll('[data-trip-cur]').forEach((btn) => {
+      btn.onclick = () => {
+        syncTripInputs();
+        selectedCurrency = btn.dataset.tripCur === 'CNY' ? 'CNY' : 'KRW';
+        t.carCurrency = selectedCurrency;
+        t.rates = getVehicleRates(selectedVehicle, selectedCurrency);
+        renderTripForm();
+      };
+    });
     modalSheet.querySelectorAll('[data-trip-veh]').forEach((btn) => {
       btn.onclick = () => {
         syncTripInputs();
         selectedVehicle = btn.dataset.tripVeh;
-        const p = getVehiclePreset(selectedVehicle);
-        t.vehicleType = p.id;
-        t.rates = {
-          airport: p.airport,
-          charter: p.charter,
-          baseHours: p.baseHours,
-          overtimePerHour: p.overtimePerHour,
-        };
+        t.vehicleType = selectedVehicle;
+        t.rates = getVehicleRates(selectedVehicle, selectedCurrency);
         renderTripForm();
       };
     });
@@ -625,6 +689,7 @@ function openTripModal(existing = null) {
         ...t,
         title,
         vehicleType: selectedVehicle,
+        carCurrency: selectedCurrency,
       });
       await saveTrip(updated);
       closeModal();
@@ -655,32 +720,39 @@ function openTripModal(existing = null) {
 function openDayModal(existing = null, defaultDate = null) {
   const { trip } = state.bundle;
   const defaultVeh = getVehiclePreset(trip.vehicleType || 'carnival');
+  const defaultCur = trip.carCurrency === 'CNY' ? 'CNY' : 'KRW';
+  const defaultRates = getVehicleRates(defaultVeh.id, defaultCur);
   const rec = existing
     ? { ...existing, parkingItems: (existing.parkingItems || []).map((p) => ({ ...p })) }
     : createDayRecord({
         tripId: trip.id,
         date: defaultDate || todayIsoDate(),
         vehicleType: defaultVeh.id,
-        charter: defaultVeh.charter,
+        carCurrency: defaultCur,
+        charter: defaultRates.charter,
         driver: defaultDate ? '' : trip.defaultDriver,
       });
 
   let parkingItems = rec.parkingItems;
   let timeRangeText = rec.startTime && rec.endTime ? `${rec.startTime}-${rec.endTime}` : rec.startTime || '';
 
+  function getActiveCurrency() {
+    return resolveCarCurrency(rec, trip);
+  }
+
   function getActiveRates() {
-    const preset = getVehiclePreset(rec.vehicleType || trip.vehicleType || 'carnival');
-    return {
-      airport: preset.airport,
-      charter: preset.charter,
-      baseHours: preset.baseHours,
-      overtimePerHour: preset.overtimePerHour,
-    };
+    return getVehicleRates(rec.vehicleType || trip.vehicleType || 'carnival', getActiveCurrency());
   }
 
   function renderDayForm() {
     const activeVeh = getVehiclePreset(rec.vehicleType || trip.vehicleType || 'carnival');
+    const activeCurrency = getActiveCurrency();
+    const isCny = activeCurrency === 'CNY';
+    const unitLabel = isCny ? '¥' : '万';
     const activeRates = getActiveRates();
+    const apQuickVals = isCny ? [450, 600, 1200, 1500] : [9, 12, 25, 30];
+    const chQuickVals = isCny ? [1500, 1800, 3000, 4000] : [30, 35, 60, 80];
+    const fmtCarFee = (v) => (isCny ? formatRmb(v) : `${formatMan(v)}万`);
     const parsedTime = parseTimeRange(timeRangeText);
     const otHint = suggestOvertimeFee(parsedTime.startTime, parsedTime.endTime, activeRates);
     openModal(`
@@ -689,7 +761,14 @@ function openDayModal(existing = null, defaultDate = null) {
         <button class="mini-btn" id="btnCloseModal">关闭</button>
       </div>
       <div class="form-group">
-        <label>使用车型（自动按该车型标准计算超时费 ${activeRates.overtimePerHour}万/h）</label>
+        <label>车费计价币种</label>
+        <div class="pill-group">
+          <button type="button" class="pill ${!isCny ? 'active' : ''}" data-day-cur="KRW">韩元（万）</button>
+          <button type="button" class="pill ${isCny ? 'active' : ''}" data-day-cur="CNY">人民币（¥）</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>使用车型（超时 ${isCny ? `¥${activeRates.overtimePerHour}` : `${activeRates.overtimePerHour}万`}/h）</label>
         <div class="pill-group">
           ${VEHICLE_PRESETS.map(
             (v) =>
@@ -703,14 +782,14 @@ function openDayModal(existing = null, defaultDate = null) {
           <input class="input" type="date" id="fDayDate" value="${escapeHtml(rec.date)}" />
         </div>
         <div class="form-group">
-          <label>司机（如 副司机「吴」）</label>
-          <input class="input" id="fDayDriver" value="${escapeHtml(rec.driver)}" placeholder="留空表示主车" />
+          <label>司机</label>
+          <input class="input" id="fDayDriver" value="${escapeHtml(rec.driver)}" />
         </div>
       </div>
       <div class="form-group">
-        <label>用车时间（直接输数字即可，自动加冒号和横杠）</label>
+        <label>用车时间</label>
         <div class="row-inline">
-          <input class="input" id="fDayTimeRange" inputmode="numeric" value="${escapeHtml(timeRangeText)}" placeholder="直接输 14452115 → 自动变 14:45-21:15" style="flex: 1;" />
+          <input class="input" id="fDayTimeRange" inputmode="numeric" value="${escapeHtml(timeRangeText)}" style="flex: 1;" />
           ${timeRangeText ? '<button type="button" class="mini-btn" id="btnClearTime" style="padding: 10px 10px;">清空</button>' : ''}
         </div>
       </div>
@@ -719,40 +798,38 @@ function openDayModal(existing = null, defaultDate = null) {
           otHint
             ? `已识别 ${parsedTime.startTime}-${parsedTime.endTime}（共 ${otHint.hours} 小时）${
                 otHint.overtimeHours > 0
-                  ? `，超出 ${otHint.overtimeHours} 小时（按${activeVeh.shortName}建议超时费 ${formatMan(otHint.suggestedFee)}万） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>`
+                  ? `，超出 ${otHint.overtimeHours} 小时（建议超时费 ${fmtCarFee(otHint.suggestedFee)}） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>`
                   : otHint.hours > 5
                     ? '（超过5小时按1天/8小时包车计，未超时）'
                     : '（未超时；注：包车5小时以上按1天计）'
               }`
-            : timeRangeText
-              ? '格式提示：如 14:45-21:15（支持中文冒号和跨午夜）'
-              : ''
+            : ''
         }
       </div>
       <div class="row-2">
         <div class="form-group">
-          <label>接送机（万）</label>
+          <label>接送机（${unitLabel}）</label>
           <div class="pill-group" style="margin-bottom: 6px;">
-            ${[9, 12, 25, 30]
+            ${apQuickVals
               .map(
                 (v) =>
-                  `<button type="button" class="mini-btn ${activeRates.airport === v ? 'active' : ''}" data-quick-ap="${v}">+${v}万</button>`
+                  `<button type="button" class="mini-btn ${activeRates.airport === v ? 'active' : ''}" data-quick-ap="${v}">${isCny ? `+¥${v}` : `+${v}万`}</button>`
               )
               .join('')}
           </div>
-          <input class="input" type="number" step="any" id="fDayAirport" value="${rec.airport ?? ''}" placeholder="9 / 12 / 25 / 30" />
+          <input class="input" type="number" step="any" id="fDayAirport" value="${rec.airport ?? ''}" />
         </div>
         <div class="form-group">
-          <label>包车（万 · 5h以上按1天）</label>
+          <label>包车（${unitLabel}）</label>
           <div class="pill-group" style="margin-bottom: 6px;">
-            ${[30, 35, 60, 80]
+            ${chQuickVals
               .map(
                 (v) =>
-                  `<button type="button" class="mini-btn ${activeRates.charter === v ? 'active' : ''}" data-quick-ch="${v}">+${v}万</button>`
+                  `<button type="button" class="mini-btn ${activeRates.charter === v ? 'active' : ''}" data-quick-ch="${v}">${isCny ? `+¥${v}` : `+${v}万`}</button>`
               )
               .join('')}
           </div>
-          <input class="input" type="number" step="any" id="fDayCharter" value="${rec.charter ?? ''}" placeholder="30 / 35 / 60 / 80" />
+          <input class="input" type="number" step="any" id="fDayCharter" value="${rec.charter ?? ''}" />
         </div>
       </div>
       <div class="row-2">
@@ -764,16 +841,16 @@ function openDayModal(existing = null, defaultDate = null) {
               : rec.overtime
                 ? resolveOvertimeHours(rec, activeRates) ?? ''
                 : ''
-          }" placeholder="如 2" />
+          }" />
         </div>
         <div class="form-group">
-          <label>超时费（万）</label>
-          <input class="input" type="number" step="any" inputmode="decimal" id="fDayOvertime" value="${rec.overtime ?? ''}" placeholder="如 8、12、16" />
+          <label>超时费（${unitLabel}）</label>
+          <input class="input" type="number" step="any" inputmode="decimal" id="fDayOvertime" value="${rec.overtime ?? ''}" />
         </div>
       </div>
 
       <div class="form-group">
-        <label>停车费明细（唯一入口，合计 ${formatMan(sumParking(parkingItems))} 万）</label>
+        <label>停车费（万韩元，合计 ${formatMan(sumParking(parkingItems))} 万）</label>
         <div id="parkingList" class="parking-list">
           ${parkingItems
             .map(
@@ -787,7 +864,7 @@ function openDayModal(existing = null, defaultDate = null) {
             .join('')}
         </div>
         <div class="row-inline">
-          <input class="input" type="number" step="any" id="fNewParkAmt" placeholder="金额(万)" style="flex: 1;" />
+          <input class="input" type="number" step="any" id="fNewParkAmt" style="flex: 1;" />
           <select class="select" id="fNewParkMethod" style="width: 86px;">
             <option value="现金">现金</option>
             <option value="刷卡">刷卡</option>
@@ -800,8 +877,8 @@ function openDayModal(existing = null, defaultDate = null) {
       </div>
 
       <div class="form-group">
-        <label>当日备注（选填）</label>
-        <input class="input" id="fDayNote" value="${escapeHtml(rec.note)}" placeholder="如：高速费/特殊说明" />
+        <label>当日备注</label>
+        <input class="input" id="fDayNote" value="${escapeHtml(rec.note)}" />
       </div>
 
       <div class="btn-row">
@@ -829,12 +906,29 @@ function openDayModal(existing = null, defaultDate = null) {
     };
 
     document.getElementById('btnCloseModal').onclick = closeModal;
+    modalSheet.querySelectorAll('[data-day-cur]').forEach((btn) => {
+      btn.onclick = () => {
+        syncDraftFromInputs();
+        const nextCur = btn.dataset.dayCur === 'CNY' ? 'CNY' : 'KRW';
+        if (nextCur === getActiveCurrency()) return;
+        rec.carCurrency = nextCur;
+        const nextRates = getVehicleRates(rec.vehicleType || trip.vehicleType || 'carnival', nextCur);
+        if (rec.airport !== null && rec.airport !== undefined) rec.airport = nextRates.airport;
+        if (rec.charter !== null && rec.charter !== undefined) rec.charter = nextRates.charter;
+        if (rec.overtimeHours !== null && rec.overtimeHours !== undefined && rec.overtimeHours > 0) {
+          rec.overtime = nextCur === 'CNY' ? roundCny(rec.overtimeHours * nextRates.overtimePerHour) : roundMan(rec.overtimeHours * nextRates.overtimePerHour);
+        } else {
+          rec.overtime = null;
+        }
+        renderDayForm();
+      };
+    });
     modalSheet.querySelectorAll('[data-day-veh]').forEach((btn) => {
       btn.onclick = () => {
         syncDraftFromInputs();
         rec.vehicleType = btn.dataset.dayVeh;
-        const p = getVehiclePreset(rec.vehicleType);
-        rec.charter = p.charter;
+        const pRates = getVehicleRates(rec.vehicleType, getActiveCurrency());
+        rec.charter = pRates.charter;
         renderDayForm();
       };
     });
@@ -922,7 +1016,7 @@ function openDayModal(existing = null, defaultDate = null) {
         if (liveOt) {
           hintBox.innerHTML = `已识别 ${pt.startTime}-${pt.endTime}（共 ${liveOt.hours} 小时）${
             liveOt.overtimeHours > 0
-              ? `，超出 ${liveOt.overtimeHours} 小时（建议超时费 ${formatMan(liveOt.suggestedFee)}万） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>`
+              ? `，超出 ${liveOt.overtimeHours} 小时（建议超时费 ${fmtCarFee(liveOt.suggestedFee)}） <button type="button" class="mini-btn" id="btnApplyOt">一键填入</button>`
               : liveOt.hours > 5
                 ? '（超过5小时按1天/8小时包车计，未超时）'
                 : '（未超时；注：包车5小时以上按1天计）'
@@ -1030,7 +1124,7 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
         isPending: false,
       });
 
-  let unitMode = 'man'; // 'man' | 'krw'
+  let unitMode = exp.currency === 'CNY' ? 'cny' : 'man'; // 'man' | 'krw' | 'cny'
   let selectedCategory = exp.category || '餐饮';
   let selectedMethod = exp.paymentMethod || '刷卡';
   let selectedReceiptId = exp.receiptId || null;
@@ -1046,29 +1140,39 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
     const recentReceipts = [...curReceipts]
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
       .slice(0, 8);
+    const displayAmount =
+      exp.amount !== null && exp.amount !== undefined
+        ? unitMode === 'krw'
+          ? manToKrw(exp.amount)
+          : exp.amount
+        : '';
+    const renderAmountHint = () => {
+      if (exp.amount === null || exp.amount === undefined) return '留空保存为待补填草稿';
+      if (unitMode === 'cny') return `人民币 ${formatRmb(exp.amount)}`;
+      return `约 ${formatMan(exp.amount)} 万韩元（${formatKrw(manToKrw(exp.amount))}）`;
+    };
 
     openModal(`
       <div class="modal-header">
-        <h2>${existing ? (existing.isPending ? '补填截图金额' : '编辑代付消费') : `随手记一笔代付${savedStreak > 0 ? `（已连记 ${savedStreak} 笔）` : ''}`}</h2>
+        <h2>${existing ? (existing.isPending ? '补填截图金额' : '编辑代付消费') : `新增代付${savedStreak > 0 ? `（已连记 ${savedStreak} 笔）` : ''}`}</h2>
         <button class="mini-btn" id="btnCloseModal">关闭</button>
       </div>
 
       <div class="form-group">
-        <label>金额 <button type="button" class="mini-btn" id="btnToggleUnit">${unitMode === 'man' ? '当前：万韩元（点此切 원）' : '当前：韩元 원（点此切 万）'}</button></label>
-        <input class="input amount-input" type="number" step="any" inputmode="decimal" id="fExpAmount" value="${
-          exp.amount !== null && exp.amount !== undefined
-            ? unitMode === 'man'
-              ? exp.amount
-              : manToKrw(exp.amount)
-            : ''
-        }" placeholder="${unitMode === 'man' ? '输入万韩元，如 4.8 或 33.4' : '输入韩元，如 35000'}" />
+        <label>金额</label>
+        <div class="pill-group" style="margin-bottom: 8px;">
+          <button type="button" class="pill ${unitMode === 'man' ? 'active' : ''}" data-exp-unit="man">万韩元</button>
+          <button type="button" class="pill ${unitMode === 'krw' ? 'active' : ''}" data-exp-unit="krw">韩元 원</button>
+          <button type="button" class="pill ${unitMode === 'cny' ? 'active' : ''}" data-exp-unit="cny">人民币 ¥</button>
+        </div>
+        <input class="input amount-input" type="number" step="any" inputmode="decimal" id="fExpAmount" value="${displayAmount}" />
         <div id="amountHint" class="amount-hint">
-          ${exp.amount ? `约 ${formatMan(exp.amount)} 万韩元（${formatKrw(manToKrw(exp.amount))}）` : '留空则保存为「待补填金额」草稿'}
+          ${renderAmountHint()}
         </div>
       </div>
 
       <div class="form-group">
-        <label>常用分类（停车费请在「用车/停车」记录）</label>
+        <label>分类</label>
         <div class="pill-group">
           ${EXPENSE_CATEGORIES.map(
             (cat) => `<button type="button" class="pill ${selectedCategory === cat ? 'active' : ''}" data-cat="${escapeHtml(cat)}">${escapeHtml(cat)}</button>`
@@ -1078,8 +1182,8 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
 
       <div class="row-2">
         <div class="form-group">
-          <label>项目 / 商户名（如 中饭、烤肉、衣服）</label>
-          <input class="input" id="fExpItem" value="${escapeHtml(exp.item)}" placeholder="如：烤肉 / 乐天免税" />
+          <label>项目 / 商户名</label>
+          <input class="input" id="fExpItem" value="${escapeHtml(exp.item)}" />
         </div>
         <div class="form-group">
           <label>日期</label>
@@ -1091,7 +1195,7 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
         sameDayRows.length > 1
           ? `
         <div class="form-group">
-          <label>归属司机 / 车次（当日有多位司机）</label>
+          <label>归属司机 / 车次</label>
           <select class="select" id="fExpDayRow">
             ${sameDayRows
               .map(
@@ -1115,8 +1219,8 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
           </div>
         </div>
         <div class="form-group">
-          <label>备注（选填）</label>
-          <input class="input" id="fExpNote" value="${escapeHtml(exp.note)}" placeholder="如：没退预约金" />
+          <label>备注</label>
+          <input class="input" id="fExpNote" value="${escapeHtml(exp.note)}" />
         </div>
       </div>
 
@@ -1165,8 +1269,15 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
         exp.amount = null;
       } else {
         const num = Number(raw);
-        exp.amount = Number.isFinite(num) ? (unitMode === 'man' ? roundMan(num) : krwToMan(num)) : null;
+        exp.amount = Number.isFinite(num)
+          ? unitMode === 'cny'
+            ? roundCny(num)
+            : unitMode === 'man'
+              ? roundMan(num)
+              : krwToMan(num)
+          : null;
       }
+      exp.currency = unitMode === 'cny' ? 'CNY' : 'KRW';
       exp.item = document.getElementById('fExpItem').value.trim();
       exp.date = document.getElementById('fExpDate').value || todayIsoDate();
       exp.note = document.getElementById('fExpNote').value.trim();
@@ -1175,18 +1286,24 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
     };
 
     document.getElementById('btnCloseModal').onclick = closeModal;
-    document.getElementById('btnToggleUnit').onclick = () => {
-      readInputs();
-      unitMode = unitMode === 'man' ? 'krw' : 'man';
-      renderExpenseForm();
-    };
+    modalSheet.querySelectorAll('[data-exp-unit]').forEach((btn) => {
+      btn.onclick = () => {
+        readInputs();
+        const nextUnit = btn.dataset.expUnit;
+        if (nextUnit === unitMode) return;
+        const crossingCurrency = (unitMode === 'cny') !== (nextUnit === 'cny');
+        if (crossingCurrency) {
+          exp.amount = null;
+        }
+        unitMode = nextUnit;
+        exp.currency = unitMode === 'cny' ? 'CNY' : 'KRW';
+        renderExpenseForm();
+      };
+    });
     document.getElementById('fExpAmount').oninput = () => {
       readInputs();
       const hint = document.getElementById('amountHint');
-      hint.textContent =
-        exp.amount !== null
-          ? `约 ${formatMan(exp.amount)} 万韩元（${formatKrw(manToKrw(exp.amount))}）`
-          : '留空则保存为「待补填金额」草稿';
+      hint.textContent = renderAmountHint();
     };
     document.getElementById('fExpDate').onchange = () => {
       readInputs();
@@ -1244,6 +1361,7 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
           ...exp,
           tripId: curTrip.id,
           dayRecordId: matchingRow ? matchingRow.id : null,
+          currency: unitMode === 'cny' ? 'CNY' : 'KRW',
           category: selectedCategory,
           paymentMethod: selectedMethod,
           receiptId: selectedReceiptId,
@@ -1263,6 +1381,7 @@ function openExpenseModal(existing = null, defaultDate = null, defaultDayRecordI
               tripId: curTrip.id,
               date: keepDate,
               dayRecordId: keepDayRecordId,
+              currency: unitMode === 'cny' ? 'CNY' : 'KRW',
               category: selectedCategory,
               paymentMethod: selectedMethod,
               isPending: false,
@@ -1326,7 +1445,7 @@ function openExportModal() {
       <label class="rmb-bar-label" for="fExportRmb">最终人民币金额（选填）</label>
       <div class="rmb-bar-input-wrap">
         <span class="rmb-prefix">¥</span>
-        <input class="input rmb-input" type="number" step="any" inputmode="decimal" id="fExportRmb" value="${totals.rmbAmount ?? ''}" placeholder="手填最终人民币" />
+        <input class="input rmb-input" type="number" step="any" inputmode="decimal" id="fExportRmb" value="${totals.rmbAmount ?? ''}" />
       </div>
     </div>
     <div style="font-size: 12px; color: var(--muted); margin: -6px 4px 12px;">提示：填好后会自动显示在「整单合并 / 整单分页」长图及电脑 Excel 中。</div>

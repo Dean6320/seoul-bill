@@ -29,6 +29,19 @@ export function formatKrw(krw) {
   return `₩${n.toLocaleString('en-US')}`;
 }
 
+export function roundCny(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+export function resolveCarCurrency(dayRecord, trip) {
+  if (dayRecord?.carCurrency === 'CNY' || dayRecord?.carCurrency === 'KRW') {
+    return dayRecord.carCurrency;
+  }
+  return trip?.carCurrency === 'CNY' ? 'CNY' : 'KRW';
+}
+
 export function formatRmb(val) {
   if (val === null || val === undefined || val === '') return '';
   const num = Number(val);
@@ -161,16 +174,24 @@ export function buildDayExpenseSummary(expenses) {
   const groups = new Map();
   for (const exp of expenses) {
     if (!isActiveExpense(exp)) continue;
+    const currency = exp.currency === 'CNY' ? 'CNY' : 'KRW';
     const key = (exp.category || exp.item || '其他').trim();
-    const cur = groups.get(key) || { key, amount: 0, count: 0 };
-    cur.amount = roundMan(cur.amount + Number(exp.amount));
+    const mapKey = `${currency}:${key}`;
+    const cur = groups.get(mapKey) || { key, currency, amount: 0, count: 0 };
+    cur.amount = currency === 'CNY' ? roundCny(cur.amount + Number(exp.amount)) : roundMan(cur.amount + Number(exp.amount));
     cur.count += 1;
-    groups.set(key, cur);
+    groups.set(mapKey, cur);
   }
   if (groups.size === 0) return '';
-  const sorted = [...groups.values()].sort((a, b) => b.amount - a.amount);
+  const sorted = [...groups.values()].sort((a, b) => {
+    if (a.currency !== b.currency) return a.currency === 'KRW' ? -1 : 1;
+    return b.amount - a.amount;
+  });
   return sorted
-    .map((g) => (g.count > 1 ? `${g.key}(${g.count}笔) ${formatMan(g.amount)}` : `${g.key} ${formatMan(g.amount)}`))
+    .map((g) => {
+      const amtText = g.currency === 'CNY' ? formatRmb(g.amount) : formatMan(g.amount);
+      return g.count > 1 ? `${g.key}(${g.count}笔) ${amtText}` : `${g.key} ${amtText}`;
+    })
     .join(' · ');
 }
 
@@ -185,19 +206,37 @@ export function calcTripTotals(trip, dayRecords = [], expenses = []) {
   const dayDateById = {};
   const firstDayByDate = {};
   for (const d of sortedDays) {
-    const airport = Number.isFinite(Number(d.airport)) ? roundMan(d.airport) : 0;
-    const charter = Number.isFinite(Number(d.charter)) ? roundMan(d.charter) : 0;
-    const overtime = Number.isFinite(Number(d.overtime)) ? roundMan(d.overtime) : 0;
+    const carCurrency = resolveCarCurrency(d, trip);
+    const isCnyCar = carCurrency === 'CNY';
+    const rawAirport = Number.isFinite(Number(d.airport)) ? Number(d.airport) : 0;
+    const rawCharter = Number.isFinite(Number(d.charter)) ? Number(d.charter) : 0;
+    const rawOvertime = Number.isFinite(Number(d.overtime)) ? Number(d.overtime) : 0;
+
+    const airport = isCnyCar ? 0 : roundMan(rawAirport);
+    const charter = isCnyCar ? 0 : roundMan(rawCharter);
+    const overtime = isCnyCar ? 0 : roundMan(rawOvertime);
+    const airportCny = isCnyCar ? roundCny(rawAirport) : 0;
+    const charterCny = isCnyCar ? roundCny(rawCharter) : 0;
+    const overtimeCny = isCnyCar ? roundCny(rawOvertime) : 0;
+
     const parking = sumParking(d.parkingItems);
     const car = roundMan(airport + charter + overtime + parking);
+    const carCny = roundCny(airportCny + charterCny + overtimeCny);
     dayMap[d.id] = {
+      carCurrency,
       airport,
       charter,
       overtime,
+      airportCny,
+      charterCny,
+      overtimeCny,
       parking,
       car,
+      carCny,
       reimburse: 0,
+      reimburseCny: 0,
       total: car,
+      totalCny: carCny,
       expenses: [],
     };
     dayDateById[d.id] = d.date;
@@ -208,20 +247,29 @@ export function calcTripTotals(trip, dayRecords = [], expenses = []) {
 
   let pendingCount = 0;
   let unattachedReimburse = 0;
+  let unattachedReimburseCny = 0;
   for (const exp of expenses) {
     if (!isActiveExpense(exp)) {
       if (exp?.isPending) pendingCount += 1;
       continue;
     }
-    const amt = roundMan(exp.amount);
+    const isCnyExp = exp.currency === 'CNY';
+    const amt = isCnyExp ? roundCny(exp.amount) : roundMan(exp.amount);
     const matchesOwnDate = exp.dayRecordId && dayMap[exp.dayRecordId] && (!exp.date || dayDateById[exp.dayRecordId] === exp.date);
     const targetDayId =
       (matchesOwnDate ? exp.dayRecordId : null) ||
       (exp.date && firstDayByDate[exp.date] ? firstDayByDate[exp.date] : null);
     if (targetDayId) {
       dayMap[targetDayId].expenses.push(exp);
-      dayMap[targetDayId].reimburse = roundMan(dayMap[targetDayId].reimburse + amt);
-      dayMap[targetDayId].total = roundMan(dayMap[targetDayId].car + dayMap[targetDayId].reimburse);
+      if (isCnyExp) {
+        dayMap[targetDayId].reimburseCny = roundCny(dayMap[targetDayId].reimburseCny + amt);
+        dayMap[targetDayId].totalCny = roundCny(dayMap[targetDayId].carCny + dayMap[targetDayId].reimburseCny);
+      } else {
+        dayMap[targetDayId].reimburse = roundMan(dayMap[targetDayId].reimburse + amt);
+        dayMap[targetDayId].total = roundMan(dayMap[targetDayId].car + dayMap[targetDayId].reimburse);
+      }
+    } else if (isCnyExp) {
+      unattachedReimburseCny = roundCny(unattachedReimburseCny + amt);
     } else {
       unattachedReimburse = roundMan(unattachedReimburse + amt);
     }
@@ -229,15 +277,27 @@ export function calcTripTotals(trip, dayRecords = [], expenses = []) {
 
   let carTotal = 0;
   let reimburseTotal = unattachedReimburse;
+  let carTotalCny = 0;
+  let reimburseTotalCny = unattachedReimburseCny;
   for (const d of sortedDays) {
     carTotal = roundMan(carTotal + dayMap[d.id].car);
     reimburseTotal = roundMan(reimburseTotal + dayMap[d.id].reimburse);
+    carTotalCny = roundCny(carTotalCny + dayMap[d.id].carCny);
+    reimburseTotalCny = roundCny(reimburseTotalCny + dayMap[d.id].reimburseCny);
   }
   const grandTotal = roundMan(carTotal + reimburseTotal);
   const krwTotal = manToKrw(grandTotal);
+  const grandTotalCny = roundCny(carTotalCny + reimburseTotalCny);
+
   const hasPrepaid = trip?.prepaid !== null && trip?.prepaid !== undefined && Number.isFinite(Number(trip.prepaid));
   const prepaid = hasPrepaid ? roundMan(trip.prepaid) : null;
   const change = hasPrepaid ? roundMan(prepaid - grandTotal) : null;
+
+  const hasPrepaidCny =
+    trip?.prepaidCny !== null && trip?.prepaidCny !== undefined && trip?.prepaidCny !== '' && Number.isFinite(Number(trip.prepaidCny));
+  const prepaidCny = hasPrepaidCny ? roundCny(trip.prepaidCny) : null;
+  const changeCny = hasPrepaidCny ? roundCny(prepaidCny - grandTotalCny) : null;
+
   const hasRmb =
     trip?.rmbAmount !== null &&
     trip?.rmbAmount !== undefined &&
@@ -246,6 +306,9 @@ export function calcTripTotals(trip, dayRecords = [], expenses = []) {
     Number(trip.rmbAmount) >= 0;
   const rmbAmount = hasRmb ? Math.round((Number(trip.rmbAmount) + Number.EPSILON) * 100) / 100 : null;
 
+  const hasCny = grandTotalCny > 0 || hasPrepaidCny;
+  const hasKrw = grandTotal > 0 || hasPrepaid;
+
   return {
     carTotal,
     reimburseTotal,
@@ -253,6 +316,13 @@ export function calcTripTotals(trip, dayRecords = [], expenses = []) {
     krwTotal,
     prepaid,
     change,
+    carTotalCny,
+    reimburseTotalCny,
+    grandTotalCny,
+    prepaidCny,
+    changeCny,
+    hasCny,
+    hasKrw,
     rmbAmount,
     pendingCount,
     dayMap,

@@ -42,6 +42,9 @@ function measureSummaryContentHeight(billJson, totals) {
   if (totals?.prepaid !== null && totals?.prepaid !== undefined) {
     y += 116;
   }
+  if (totals?.prepaidCny !== null && totals?.prepaidCny !== undefined) {
+    y += 116;
+  }
   if ((totals?.pendingCount || 0) > 0) {
     y += 80;
   }
@@ -227,20 +230,41 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
   // 4 KPI Cards
   const cardGap = 16;
   const cardW = (innerW - cardGap * 3) / 4;
-  const kpis = [
-    { label: '用车合计（万）', value: formatMan(totals.carTotal), color: COLORS.navy },
-    { label: '代付合计（万）', value: formatMan(totals.reimburseTotal), color: COLORS.navy },
-    { label: '应收总计（万）', value: formatMan(totals.grandTotal), color: COLORS.navyDark, highlight: true },
-    totals.prepaid !== null
-      ? {
-          label: totals.change >= 0 ? '预付后应找零（万）' : '尚需补付（万）',
-          value: formatMan(Math.abs(totals.change)),
-          color: totals.change >= 0 ? COLORS.green : COLORS.red,
-        }
-      : totals.rmbAmount !== null && totals.rmbAmount !== undefined
-        ? { label: '人民币结算（RMB）', value: formatRmb(totals.rmbAmount), color: COLORS.navyDark, highlight: true }
-        : { label: '折合韩元总额', value: formatKrw(totals.krwTotal), color: COLORS.navyDark },
-  ];
+  const kpis = totals.hasCny
+    ? [
+        { label: '人民币合计（车费等）', value: formatRmb(totals.grandTotalCny), color: COLORS.navyDark, highlight: true },
+        { label: '韩元合计（停车/代付）', value: `${formatMan(totals.grandTotal)} 万`, color: COLORS.navy },
+        totals.prepaidCny !== null
+          ? {
+              label: totals.changeCny >= 0 ? '人民币应找零' : '人民币尚需补付',
+              value: formatRmb(Math.abs(totals.changeCny)),
+              color: totals.changeCny >= 0 ? COLORS.green : COLORS.red,
+            }
+          : { label: '折合韩元金额', value: formatKrw(totals.krwTotal), color: COLORS.navyDark },
+        totals.prepaid !== null
+          ? {
+              label: totals.change >= 0 ? '韩元应找零（万）' : '韩元尚需补付（万）',
+              value: formatMan(Math.abs(totals.change)),
+              color: totals.change >= 0 ? COLORS.green : COLORS.red,
+            }
+          : totals.rmbAmount !== null && totals.rmbAmount !== undefined
+            ? { label: '人民币实收（RMB）', value: formatRmb(totals.rmbAmount), color: COLORS.navyDark, highlight: true }
+            : { label: '韩元代付合计（万）', value: formatMan(totals.reimburseTotal), color: COLORS.navy },
+      ]
+    : [
+        { label: '用车合计（万）', value: formatMan(totals.carTotal), color: COLORS.navy },
+        { label: '代付合计（万）', value: formatMan(totals.reimburseTotal), color: COLORS.navy },
+        { label: '应收总计（万）', value: formatMan(totals.grandTotal), color: COLORS.navyDark, highlight: true },
+        totals.prepaid !== null
+          ? {
+              label: totals.change >= 0 ? '预付后应找零（万）' : '尚需补付（万）',
+              value: formatMan(Math.abs(totals.change)),
+              color: totals.change >= 0 ? COLORS.green : COLORS.red,
+            }
+          : totals.rmbAmount !== null && totals.rmbAmount !== undefined
+            ? { label: '人民币结算（RMB）', value: formatRmb(totals.rmbAmount), color: COLORS.navyDark, highlight: true }
+            : { label: '折合韩元总额', value: formatKrw(totals.krwTotal), color: COLORS.navyDark },
+      ];
 
   kpis.forEach((k, idx) => {
     const cx = pad + idx * (cardW + cardGap);
@@ -257,7 +281,11 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
   ctx.fillStyle = COLORS.navy;
   ctx.font = `700 24px ${FONT_FAMILY}`;
   ctx.textAlign = 'left';
-  ctx.fillText('一、每日用车与代付汇总（万韩元）', pad, y);
+  ctx.fillText(
+    totals.hasCny ? '一、每日用车与代付汇总（带 ¥ 为人民币，其余为万韩元）' : '一、每日用车与代付汇总（万韩元）',
+    pad,
+    y
+  );
   y += 18;
 
   const cols = [
@@ -295,24 +323,40 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
     ctx.lineTo(pad + innerW, y + rowH);
     ctx.stroke();
 
-    const rowTotal =
+    const rowTotalKrw =
       (Number(r.airport) || 0) +
       (Number(r.charter) || 0) +
       (Number(r.overtime) || 0) +
       (Number(r.parking) || 0) +
       (Number(r.reimburse) || 0);
+    const rowTotalCny =
+      (Number(r.airportCny) || 0) +
+      (Number(r.charterCny) || 0) +
+      (Number(r.overtimeCny) || 0) +
+      (Number(r.reimburseCny) || 0);
+
+    const isCnyRow = r.carCurrency === 'CNY';
+    const airportText = isCnyRow ? (r.airportCny ? formatRmb(r.airportCny) : '-') : r.airport ? formatMan(r.airport) : '-';
+    const charterText = isCnyRow ? (r.charterCny ? formatRmb(r.charterCny) : '-') : r.charter ? formatMan(r.charter) : '-';
+    const overtimeText = isCnyRow ? (r.overtimeCny ? formatRmb(r.overtimeCny) : '-') : r.overtime ? formatMan(r.overtime) : '-';
+    const reimbParts = [];
+    if (r.reimburse) reimbParts.push(formatMan(r.reimburse));
+    if (r.reimburseCny) reimbParts.push(formatRmb(r.reimburseCny));
+    const totalParts = [];
+    if (rowTotalCny > 0) totalParts.push(formatRmb(rowTotalCny));
+    if (rowTotalKrw > 0 || totalParts.length === 0) totalParts.push(totals.hasCny && rowTotalCny > 0 ? `${formatMan(rowTotalKrw)}万` : formatMan(rowTotalKrw));
 
     const dateShort = String(r.date || '').slice(5);
     const cells = [
       r.driver ? `${dateShort} ${r.driver}` : dateShort,
       r.time || '-',
-      r.airport ? formatMan(r.airport) : '-',
-      r.charter ? formatMan(r.charter) : '-',
+      airportText,
+      charterText,
       r.overtimeHours ? formatOvertimeHours(r.overtimeHours) : '-',
-      r.overtime ? formatMan(r.overtime) : '-',
+      overtimeText,
       r.parking ? formatMan(r.parking) : '-',
-      r.reimburse ? formatMan(r.reimburse) : '-',
-      formatMan(rowTotal),
+      reimbParts.join('+') || '-',
+      totalParts.join(' + '),
       r.summary || '-',
     ];
 
@@ -337,7 +381,30 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
   ctx.fillStyle = COLORS.accentBg;
   ctx.fillRect(pad, y, innerW, 48);
   ctx.fillStyle = COLORS.navyDark;
-  if (totals.rmbAmount !== null && totals.rmbAmount !== undefined) {
+  if (totals.hasCny) {
+    drawFitText(
+      ctx,
+      `人民币合计：${formatRmb(totals.grandTotalCny)}`,
+      pad + 12,
+      y + 31,
+      innerW * 0.46,
+      700,
+      20,
+      14,
+      'left'
+    );
+    drawFitText(
+      ctx,
+      `韩元合计：${formatMan(totals.grandTotal)} 万（${formatKrw(totals.krwTotal)}）`,
+      pad + innerW - 12,
+      y + 31,
+      innerW * 0.50,
+      700,
+      20,
+      14,
+      'right'
+    );
+  } else if (totals.rmbAmount !== null && totals.rmbAmount !== undefined) {
     drawFitText(
       ctx,
       `合计：${formatMan(totals.grandTotal)} 万韩元（折合 ${formatKrw(totals.krwTotal)}）`,
@@ -408,7 +475,8 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
       ctx.stroke();
 
       const desc = e.note ? `${e.item}（${e.note}）` : e.item;
-      const vals = [String(e.date || '').slice(5), e.category, desc, e.receiptId || '-', formatMan(e.amount)];
+      const amtDisplay = e.currency === 'CNY' ? formatRmb(e.amount) : formatMan(e.amount);
+      const vals = [String(e.date || '').slice(5), e.category, desc, e.receiptId || '-', amtDisplay];
       cx = pad;
       vals.forEach((v, ci) => {
         const col = eCols[ci];
@@ -423,7 +491,7 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
     y += 28;
   }
 
-  // Settlement Box
+  // Settlement Box (KRW)
   if (totals.prepaid !== null) {
     drawRoundedRect(ctx, pad, y, innerW, 96, 12, '#F0F7FF', COLORS.navy);
     ctx.fillStyle = COLORS.navyDark;
@@ -431,9 +499,23 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
     ctx.textAlign = 'left';
     const settleText =
       totals.change >= 0
-        ? `已预付 ${formatMan(totals.prepaid)} 万  −  应收 ${formatMan(totals.grandTotal)} 万  =  应找零 ${formatMan(totals.change)} 万（${formatKrw(totals.change * 10000)}）`
-        : `已预付 ${formatMan(totals.prepaid)} 万  −  应收 ${formatMan(totals.grandTotal)} 万  =  尚需补付 ${formatMan(Math.abs(totals.change))} 万（${formatKrw(Math.abs(totals.change) * 10000)}）`;
+        ? `韩元已预付 ${formatMan(totals.prepaid)} 万  −  应收 ${formatMan(totals.grandTotal)} 万  =  应找零 ${formatMan(totals.change)} 万（${formatKrw(totals.change * 10000)}）`
+        : `韩元已预付 ${formatMan(totals.prepaid)} 万  −  应收 ${formatMan(totals.grandTotal)} 万  =  尚需补付 ${formatMan(Math.abs(totals.change))} 万（${formatKrw(Math.abs(totals.change) * 10000)}）`;
     drawTruncatedText(ctx, settleText, pad + 24, y + 57, innerW - 48);
+    y += 116;
+  }
+
+  // Settlement Box (CNY)
+  if (totals.prepaidCny !== null && totals.prepaidCny !== undefined) {
+    drawRoundedRect(ctx, pad, y, innerW, 96, 12, COLORS.accentBg, COLORS.gold);
+    ctx.fillStyle = COLORS.navyDark;
+    ctx.font = `600 22px ${FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    const settleCnyText =
+      totals.changeCny >= 0
+        ? `人民币已预付 ${formatRmb(totals.prepaidCny)}  −  应收 ${formatRmb(totals.grandTotalCny)}  =  应找零 ${formatRmb(totals.changeCny)}`
+        : `人民币已预付 ${formatRmb(totals.prepaidCny)}  −  应收 ${formatRmb(totals.grandTotalCny)}  =  尚需补付 ${formatRmb(Math.abs(totals.changeCny))}`;
+    drawTruncatedText(ctx, settleCnyText, pad + 24, y + 57, innerW - 48);
     y += 116;
   }
 
@@ -667,7 +749,7 @@ export function filterBundleByDate(trip, dayRecords = [], expenses = [], receipt
     if (e?.receiptId) neededReceiptIds.add(e.receiptId);
   }
   const receiptsForDate = (receipts || []).filter((r) => neededReceiptIds.has(r.id));
-  const dayTrip = { ...(trip || {}), prepaid: null, rmbAmount: null };
+  const dayTrip = { ...(trip || {}), prepaid: null, prepaidCny: null, rmbAmount: null };
   return {
     trip: dayTrip,
     dayRecords: dayRecordsForDate,
