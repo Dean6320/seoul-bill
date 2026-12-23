@@ -14,18 +14,26 @@ const COMBINED_SECTION_OVERHEAD = 68;
 const FOOTER_PADDING = 72;
 
 const COLORS = {
-  navy: '#26231F',
-  navyDark: '#1C1916',
-  gold: '#9A7B4F',
-  accentBg: '#F5EFE2',
-  zebra: '#FAF8F4',
-  border: '#E6E0D4',
-  text: '#26231F',
-  muted: '#787166',
-  warnBg: '#FCF3E1',
-  warnText: '#8A5A12',
-  green: '#2E6F40',
-  red: '#A63A3A',
+  pageBg: '#0B0C0F',
+  bannerBg: '#111318',
+  surface: '#14161B',
+  tblHead: '#1B1E25',
+  tblHeadText: '#E2C9A2',
+  navy: '#C8A97E',
+  navyDark: '#E2C9A2',
+  gold: '#C8A97E',
+  accentBg: '#1E1A13',
+  zebra: '#101217',
+  border: '#262933',
+  text: '#F2EFE9',
+  muted: '#948F86',
+  settleKrwBg: '#131922',
+  settleKrwBorder: '#38506E',
+  warnBg: '#261E10',
+  warnBorder: '#B68938',
+  warnText: '#ECC582',
+  green: '#6BC48D',
+  red: '#E57373',
 };
 
 const FONT_FAMILY =
@@ -201,13 +209,13 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
   const rows = billJson.rows || [];
   const expenses = billJson.expenses || [];
 
-  // Header Banner (Editorial Warm Ivory + Charcoal Rule)
-  ctx.fillStyle = '#FAF8F4';
+  // Header Banner (Dark Obsidian + Champagne Gold)
+  ctx.fillStyle = COLORS.bannerBg;
   ctx.fillRect(0, 0, CANVAS_WIDTH, 148);
   ctx.fillStyle = COLORS.gold;
   ctx.font = `600 15px ${FONT_FAMILY}`;
   drawTruncatedText(ctx, 'SEOUL PRIVATE CONCIERGE · STATEMENT', pad, 40, innerW);
-  ctx.fillStyle = COLORS.navy;
+  ctx.fillStyle = COLORS.text;
   ctx.font = `700 40px ${FONT_FAMILY}`;
   drawTruncatedText(ctx, headerTitle || `${billJson.title} 费用对账单`, pad, 88, innerW);
   ctx.fillStyle = COLORS.muted;
@@ -222,8 +230,8 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
     13,
     'left'
   );
-  ctx.fillStyle = COLORS.navy;
-  ctx.fillRect(pad, 145, innerW, 3);
+  ctx.fillStyle = COLORS.gold;
+  ctx.fillRect(pad, 145, innerW, 2);
 
   let y = 172;
 
@@ -268,7 +276,16 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
 
   kpis.forEach((k, idx) => {
     const cx = pad + idx * (cardW + cardGap);
-    drawRoundedRect(ctx, cx, y, cardW, 96, 14, k.highlight ? COLORS.accentBg : '#F8FAFC', COLORS.border);
+    drawRoundedRect(
+      ctx,
+      cx,
+      y,
+      cardW,
+      96,
+      14,
+      k.highlight ? COLORS.accentBg : COLORS.surface,
+      k.highlight ? COLORS.gold : COLORS.border
+    );
     ctx.fillStyle = COLORS.muted;
     ctx.font = `500 17px ${FONT_FAMILY}`;
     drawTruncatedText(ctx, k.label, cx + 16, y + 32, cardW - 32);
@@ -301,9 +318,9 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
     { label: '摘要', w: innerW - (126 + 132 + 76 + 62 + 84 + 76 + 76 + 74 + 96), align: 'left' },
   ];
 
-  ctx.fillStyle = COLORS.navy;
+  ctx.fillStyle = COLORS.tblHead;
   ctx.fillRect(pad, y, innerW, 44);
-  ctx.fillStyle = '#FFFFFF';
+  ctx.fillStyle = COLORS.tblHeadText;
   let cx = pad;
   for (const col of cols) {
     const tx = col.align === 'right' ? cx + col.w - 6 : cx + 6;
@@ -314,7 +331,7 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
 
   rows.forEach((r, idx) => {
     const rowH = 64;
-    ctx.fillStyle = idx % 2 === 1 ? COLORS.zebra : '#FFFFFF';
+    ctx.fillStyle = idx % 2 === 1 ? COLORS.zebra : COLORS.surface;
     ctx.fillRect(pad, y, innerW, rowH);
     ctx.strokeStyle = COLORS.border;
     ctx.lineWidth = 1;
@@ -452,9 +469,9 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
       { label: '金额(万)', w: 130, align: 'right' },
     ];
 
-    ctx.fillStyle = COLORS.navy;
+    ctx.fillStyle = COLORS.tblHead;
     ctx.fillRect(pad, y, innerW, 42);
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = COLORS.tblHeadText;
     ctx.font = `600 18px ${FONT_FAMILY}`;
     cx = pad;
     for (const col of eCols) {
@@ -466,7 +483,7 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
 
     expenses.forEach((e, idx) => {
       const rowH = 52;
-      ctx.fillStyle = idx % 2 === 1 ? COLORS.zebra : '#FFFFFF';
+      ctx.fillStyle = idx % 2 === 1 ? COLORS.zebra : COLORS.surface;
       ctx.fillRect(pad, y, innerW, rowH);
       ctx.strokeStyle = COLORS.border;
       ctx.beginPath();
@@ -493,8 +510,8 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
 
   // Settlement Box (KRW)
   if (totals.prepaid !== null) {
-    drawRoundedRect(ctx, pad, y, innerW, 96, 12, '#F0F7FF', COLORS.navy);
-    ctx.fillStyle = COLORS.navyDark;
+    drawRoundedRect(ctx, pad, y, innerW, 96, 12, COLORS.settleKrwBg, COLORS.settleKrwBorder);
+    ctx.fillStyle = COLORS.text;
     ctx.font = `600 22px ${FONT_FAMILY}`;
     ctx.textAlign = 'left';
     const settleText =
@@ -521,7 +538,7 @@ function drawSummaryContent(ctx, billJson, totals, pad, innerW, { headerTitle } 
 
   // Pending warning banner
   if (totals.pendingCount > 0) {
-    drawRoundedRect(ctx, pad, y, innerW, 64, 10, COLORS.warnBg, '#F59E0B');
+    drawRoundedRect(ctx, pad, y, innerW, 64, 10, COLORS.warnBg, COLORS.warnBorder);
     ctx.fillStyle = COLORS.warnText;
     ctx.font = `600 20px ${FONT_FAMILY}`;
     drawTruncatedText(
@@ -553,7 +570,7 @@ async function drawReceiptGrid(ctx, receipts, startY, pad, innerW) {
     for (let slot = 0; slot < 2 && i + slot < receipts.length; slot++) {
       const rc = receipts[i + slot];
       const cx = pad + slot * (cellW + cellGap);
-      drawRoundedRect(ctx, cx, y, cellW, RECEIPT_CELL_H, 12, '#F8FAFC', COLORS.border);
+      drawRoundedRect(ctx, cx, y, cellW, RECEIPT_CELL_H, 12, COLORS.surface, COLORS.border);
 
       ctx.fillStyle = COLORS.accentBg;
       ctx.fillRect(cx + 1, y + 1, cellW - 2, RECEIPT_CAP_H);
@@ -645,7 +662,7 @@ function renderSummaryCanvas(billJson, totals, pageInfo, opts = {}) {
   canvas.width = CANVAS_WIDTH;
   canvas.height = totalH;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#FFFFFF';
+  ctx.fillStyle = COLORS.pageBg;
   ctx.fillRect(0, 0, CANVAS_WIDTH, totalH);
 
   drawSummaryContent(ctx, billJson, totals, pad, innerW, opts);
@@ -668,7 +685,7 @@ async function renderCombinedCanvas(billJson, totals, pageInfo, opts = {}) {
   canvas.width = CANVAS_WIDTH;
   canvas.height = totalH;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#FFFFFF';
+  ctx.fillStyle = COLORS.pageBg;
   ctx.fillRect(0, 0, CANVAS_WIDTH, totalH);
 
   let y = drawSummaryContent(ctx, billJson, totals, pad, innerW, opts);
@@ -707,16 +724,19 @@ async function renderReceiptsCanvas(billJson, pageInfo) {
   canvas.width = CANVAS_WIDTH;
   canvas.height = totalH;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#FFFFFF';
+  ctx.fillStyle = COLORS.pageBg;
   ctx.fillRect(0, 0, CANVAS_WIDTH, totalH);
 
   // Header
-  ctx.fillStyle = COLORS.navy;
+  ctx.fillStyle = COLORS.bannerBg;
   ctx.fillRect(0, 0, CANVAS_WIDTH, 110);
-  ctx.fillStyle = '#FFFFFF';
+  ctx.fillStyle = COLORS.gold;
+  ctx.fillRect(0, 108, CANVAS_WIDTH, 2);
+  ctx.fillStyle = COLORS.text;
   ctx.font = `700 32px ${FONT_FAMILY}`;
   drawTruncatedText(ctx, `${billJson.title} · 刷卡凭证附页`, pad, 68, innerW - 160);
-  ctx.font = `400 20px ${FONT_FAMILY}`;
+  ctx.fillStyle = COLORS.gold;
+  ctx.font = `500 20px ${FONT_FAMILY}`;
   ctx.textAlign = 'right';
   ctx.fillText(`第 ${pageInfo.pageIndex} / ${pageInfo.totalPages} 页`, CANVAS_WIDTH - pad, 66);
 
